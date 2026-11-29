@@ -1,0 +1,858 @@
+/*
+ * Quench —— Minecraft Paper 锻剑玩法插件
+ * Copyright (C) 2026 SkyLegacy
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package com.skylegacy.quench;
+
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scoreboard.Objective;
+import org.bukkit.scoreboard.Scoreboard;
+
+import java.io.File;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.UUID;
+
+/**
+ * Quench 0.1.0 —— 锻剑系统（P1：发放与校验）
+ *
+ * <p>玩法与全部可调数值见 README 与 config.yml。</p>
+ * <ul>
+ *   <li>领一炉 = 铁砧 ×1 + 石剑 ×3 + 锤子 ×1（背包要够 5 格）；</li>
+ *   <li>每天免费 2 炉，之后 1000 旧币一炉；取消接单罚 100 旧币；</li>
+ *   <li>所有发放物打 PDC 标记，<b>非发放的同类物品一律无效</b>；</li>
+ *   <li>剑没有攻击力/剑技，不能放置；锤子只是用来敲。</li>
+ * </ul>
+ *
+ * <p>P1 只做"发东西 + 校验 + 扣钱"，场景（营火/铁砧/敲击/词条/售卖/订单）在后续阶段。</p>
+ */
+public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
+
+    /** 全部 PDC 键（集中管理，见 {@link ForgeKeys}） */
+    private ForgeKeys keys;
+
+    private File stateFile;
+    private YamlConfiguration state;
+
+    private ForgeTraits traits;
+    private ForgePricing pricing;
+
+    private ForgeGame game;
+    private ForgeSale sale;
+
+    /** 每个玩家当前这一炉的状态（还剩几把没处理完、铁砧/营火位置、开始时间、客人订单）。 */
+    public static final class Round {
+        public java.util.UUID owner;
+        public String id;
+        public org.bukkit.Location anvil;
+        public org.bukkit.Location campfire;
+        public int remaining = 3;
+        public long startedAt = System.currentTimeMillis();
+        /** 【P5】这一炉的客人订单（领炉时就定下来） */
+        public ForgeOrder order;
+    }
+
+    private final java.util.Map<java.util.UUID, Round> rounds =
+            new java.util.concurrent.ConcurrentHashMap<java.util.UUID, Round>();
+
+    public Round roundOf(java.util.UUID id) {
+        return rounds.get(id);
+    }
+
+    public void putRound(Round round) {
+        if (round != null && round.owner != null) {
+            rounds.put(round.owner, round);
+        }
+    }
+
+    /**
+     * 【P5】一把剑只算一次数：已经结算过（收藏/卖过）的剑再次碎裂或再收藏时不再扣把数。
+     * 回炉重开的剑因此可以随便再敲、再卖，不会把"三把"的名额吃掉两次。
+     */
+    public void consumeOnce(Round round, ItemStack sword, String why) {
+        if (round == null || sword == null) {
+            return;
+        }
+        String settled = tagOf(sword, keys.settled);
+        if (settled != null && !settled.isEmpty()) {
+            return;
+        }
+        String roundId = tagOf(sword, keys.round);
+        if (roundId != null && !roundId.isEmpty()) {
+            ItemMeta meta = sword.getItemMeta();
+            if (meta != null) {
+                meta.getPersistentDataContainer().set(keys.settled, PersistentDataType.STRING, roundId);
+                sword.setItemMeta(meta);
+            }
+        }
+        consume(round, why);
+    }
+
+    /** 消耗一把（碎裂 / 售出 / 蹲右键收藏）。三把都用完就收掉铁砧和营火。 */
+    public void consume(Round round, String why) {
+        if (round == null) {
+            return;
+        }
+        round.remaining -= 1;
+        Player player = Bukkit.getPlayer(round.owner);
+        if (round.remaining > 0) {
+            if (player != null && player.isOnline()) {
+                player.sendMessage("§7[锻剑] 这一把已处理（" + why + "），本炉还剩 §f" + round.remaining + " §7把。");
+            }
+            return;
+        }
+        // 三把都处理完：铁砧 + 营火熄灭消失
+        clearStructure(round);
+        rounds.remove(round.owner);
+        if (player != null && player.isOnline()) {
+            player.sendMessage("§6§l[锻剑] §r§7三把都处理完了，铁砧和营火熄灭了。可以开下一炉。");
+        }
+    }
+
+    /** 把这一炉的铁砧/营火从世界里抹掉。 */
+    public void clearStructure(Round round) {
+        if (round == null) {
+            return;
+        }
+        try {
+            if (round.anvil != null && round.anvil.getBlock().getType() == Material.ANVIL) {
+                round.anvil.getBlock().setType(Material.AIR);
+            }
+            if (round.campfire != null && round.campfire.getBlock().getType() == Material.CAMPFIRE) {
+                round.campfire.getBlock().setType(Material.AIR);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 超时（1 小时）：铁砧、营火、剑胚全部消失。 */
+    private void sweepTimeouts() {
+        long now = System.currentTimeMillis();
+        long limit = Math.max(60, getConfig().getInt("round-timeout-seconds", 3600)) * 1000L;
+
+        java.util.Iterator<java.util.Map.Entry<java.util.UUID, Round>> it = rounds.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<java.util.UUID, Round> entry = it.next();
+            Round round = entry.getValue();
+            if (now - round.startedAt < limit) {
+                continue;
+            }
+            clearStructure(round);
+            it.remove();
+            Player player = Bukkit.getPlayer(round.owner);
+            if (player != null && player.isOnline()) {
+                removeForgeItems(player);
+                player.sendMessage("§c[锻剑] 这一炉超时了（超过 "
+                        + (limit / 60000L) + " 分钟），铁砧、营火和没敲完的剑胚都消失了。");
+            } else {
+                // 人不在线也把状态清掉，下次上线手里残留的会被 removeForgeItems 一起清
+                round.owner = round.owner;
+            }
+        }
+    }
+
+    /** 收走玩家身上所有"锻剑发放物"（超时/取消时用）。已经收藏（settled）的剑算玩家私产，不动。 */
+    public int removeForgeItems(Player player) {
+        int removed = 0;
+        org.bukkit.inventory.ItemStack[] contents = player.getInventory().getContents();
+        for (int i = 0; i < contents.length; i++) {
+            org.bukkit.inventory.ItemStack item = contents[i];
+            if (item == null || item.getType() == Material.AIR) {
+                continue;
+            }
+            if (tagOf(item, keys.kind) != null && !isSettled(item)) {
+                player.getInventory().setItem(i, null);
+                removed++;
+            }
+        }
+        player.updateInventory();
+        return removed;
+    }
+
+    /** 这把剑是不是已经"结算过"（收藏/售出过），是的话就是玩家自己的东西了。 */
+    private boolean isSettled(ItemStack item) {
+        String settled = tagOf(item, keys.settled);
+        return settled != null && !settled.isEmpty();
+    }
+
+    private int freeRoundsPerDay = 2;
+    private int roundPrice = 1000;
+    private int cancelFine = 100;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        keys = new ForgeKeys(this);
+
+        stateFile = new File(getDataFolder(), "state.yml");
+        state = YamlConfiguration.loadConfiguration(stateFile);
+
+        readConfig();
+
+        this.game = new ForgeGame(this);
+        Bukkit.getPluginManager().registerEvents(game, this);
+
+        this.sale = new ForgeSale(this);
+        Bukkit.getPluginManager().registerEvents(sale, this);
+
+        if (getCommand("forge") != null) {
+            getCommand("forge").setExecutor(this);
+        }
+
+        // 每分钟巡检一次超时炉子（1 小时）
+        Bukkit.getScheduler().runTaskTimer(this, this::sweepTimeouts, 200L, 1200L);
+
+        getLogger().info("Quench " + getDescription().getVersion() + " enabled（每日免费 "
+                + freeRoundsPerDay + " 炉，之后 " + roundPrice + " 旧币/炉，取消罚 " + cancelFine
+                + "，词条 " + traits.all().size() + " 个 / 升级 " + Math.round(traits.chance() * 100) + "% 得）");
+    }
+
+    /** 读配置（onEnable 与 /forge reload 共用）。 */
+    private void readConfig() {
+        reloadConfig();
+        freeRoundsPerDay = Math.max(0, getConfig().getInt("free-rounds-per-day", 2));
+        roundPrice = Math.max(0, getConfig().getInt("round-price", 1000));
+        cancelFine = Math.max(0, getConfig().getInt("cancel-fine", 100));
+
+        if (traits == null) {
+            traits = new ForgeTraits(getConfig());
+        } else {
+            traits.load(getConfig());
+        }
+        if (pricing == null) {
+            pricing = new ForgePricing(traits, getConfig());
+        } else {
+            pricing.load(getConfig());
+        }
+        loadOffsets();
+    }
+
+    // ================================================================== 成功率 / 入神 / 概率（0.5.1）
+
+    private static int clampLevel(int level) {
+        return Math.max(0, Math.min(5, level));
+    }
+
+    /** 该等级的初始成功率：0 级 100、每级 -10，再加 success-bonus（默认 +10 点）。 */
+    public double baseRate(int level) {
+        double base = 100.0D - clampLevel(level) * 10.0D;
+        double bonus = getConfig().getDouble("success-bonus", 10.0D);
+        return Math.max(1.0D, Math.min(100.0D, base + bonus));
+    }
+
+    /** 每锤掉多少（下限 / 上限）。 */
+    public double rateDropMin() {
+        return Math.max(0.0D, getConfig().getDouble("rate-drop-min", 1.5D));
+    }
+
+    public double rateDropMax() {
+        return Math.max(rateDropMin(), getConfig().getDouble("rate-drop-max", 2.0D));
+    }
+
+    /** 成功率最低压到多少（敲到这里基本就敲不动了，可以按 F 放弃）。 */
+    public double minRate() {
+        return Math.max(0.0D, Math.min(100.0D, getConfig().getDouble("min-success-rate", 5.0D)));
+    }
+
+    /** 低于这个成功率，action bar 会提示可以按 F 放弃。 */
+    public double abandonHintRate() {
+        return Math.max(0.0D, getConfig().getDouble("abandon-hint-rate", 35.0D));
+    }
+
+    // ---- 0.5.2：命中/失手的分配改成按等级走 ----
+
+    /** 命中里"成功 +1"的份额。 */
+    public double hitSuccessShare() {
+        return clamp01(getConfig().getDouble("hit-success", 0.62D));
+    }
+
+    /** 命中里"大成功 +3"的份额（剩下的都是"不变"）。 */
+    public double hitBigShare() {
+        double big = clamp01(getConfig().getDouble("hit-big", 0.36D));
+        return Math.min(big, Math.max(0.0D, 1.0D - hitSuccessShare()));
+    }
+
+    /** 失手里"什么事都没发生"的份额。 */
+    public double missNothingShare() {
+        return clamp01(getConfig().getDouble("miss-nothing", 0.03D));
+    }
+
+    /** 失手里"碎裂"的份额：按等级给，低级高（防刷钱）、高级低（让 5 级有活路）。 */
+    public double breakShare(int level) {
+        int lv = clampLevel(level);
+        java.util.List<Double> list = null;
+        try {
+            list = getConfig().getDoubleList("break-share-by-level");
+        } catch (Throwable ignored) {
+        }
+        if (list == null || list.size() < 6) {
+            double[] def = {0.50D, 0.45D, 0.35D, 0.25D, 0.15D, 0.10D};
+            return def[lv];
+        }
+        Double v = list.get(lv);
+        return v == null ? 0.0D : clamp01(v.doubleValue());
+    }
+
+    /** 失手里"损坏（掉 1 次成功）"的份额 = 1 - 碎裂 - 无事。 */
+    public double damageShare(int level) {
+        double damage = 1.0D - breakShare(level) - missNothingShare();
+        return Math.max(0.0D, damage);
+    }
+
+    public int zenNeedMin() {
+        return Math.max(1, Math.min(50, getConfig().getInt("zen-min-hammers", 6)));
+    }
+
+    public int zenNeedMax() {
+        return Math.max(zenNeedMin(), Math.min(50, getConfig().getInt("zen-max-hammers", 8)));
+    }
+
+    public int rollZenNeed(Random random) {
+        int min = zenNeedMin();
+        int max = zenNeedMax();
+        return min + random.nextInt(max - min + 1);
+    }
+
+    public int zenCharges() {
+        return Math.max(1, Math.min(20, getConfig().getInt("zen-charges", 4)));
+    }
+
+    // ================================================================== 剑的摆放位置微调（/forge tune）
+
+    private File offsetsFile;
+    private double offX;
+    private double offY;
+    private double offZ;
+    private double offYaw;
+
+    /** 【0.5.4】剑的"视觉中心"在盔甲架本地坐标里的位置（手臂在肩偏 -0.31，再沿剑身半格）。 */
+    private double centerX = -0.68D;
+    private double centerZ = -0.49D;
+
+    /** 剑拿在手里时贴图自带 55° 的 roll，落到平面上就是歪 35°；默认把它转回来。 */
+    private static final double DEFAULT_YAW = 35.0D;
+
+    private void loadOffsets() {
+        if (offsetsFile == null) {
+            offsetsFile = new File(getDataFolder(), "display.yml");
+        }
+        YamlConfiguration yml = YamlConfiguration.loadConfiguration(offsetsFile);
+        offX = yml.getDouble("x", 0.0D);
+        offY = yml.getDouble("y", 0.0D);
+        offZ = yml.getDouble("z", 0.0D);
+        offYaw = yml.getDouble("yaw", DEFAULT_YAW);
+        centerX = yml.getDouble("center-x", -0.68D);
+        centerZ = yml.getDouble("center-z", -0.49D);
+    }
+
+    private void saveOffsets() {
+        YamlConfiguration yml = new YamlConfiguration();
+        yml.set("x", offX);
+        yml.set("y", offY);
+        yml.set("z", offZ);
+        yml.set("yaw", offYaw);
+        yml.set("center-x", centerX);
+        yml.set("center-z", centerZ);
+        try {
+            yml.save(offsetsFile);
+        } catch (Exception e) {
+            getLogger().warning("保存 display.yml 失败: " + e.getMessage());
+        }
+    }
+
+    public double offsetX() {
+        return offX;
+    }
+
+    public double offsetY() {
+        return offY;
+    }
+
+    public double offsetZ() {
+        return offZ;
+    }
+
+    /** 盔甲架的水平朝向（度），用来把斜着的剑转正。 */
+    public double offsetYaw() {
+        return offYaw;
+    }
+
+    public double centerX() {
+        return centerX;
+    }
+
+    public double centerZ() {
+        return centerZ;
+    }
+
+    public void nudgeOffset(String axis, double delta) {
+        if ("x".equals(axis)) {
+            offX += delta;
+        } else if ("y".equals(axis)) {
+            offY += delta;
+        } else if ("z".equals(axis)) {
+            offZ += delta;
+        } else if ("yaw".equals(axis)) {
+            offYaw += delta;
+        } else if ("cx".equals(axis)) {
+            centerX += delta;
+        } else if ("cz".equals(axis)) {
+            centerZ += delta;
+        }
+        saveOffsets();
+    }
+
+    public void resetOffsets() {
+        offX = 0.0D;
+        offY = 0.0D;
+        offZ = 0.0D;
+        offYaw = DEFAULT_YAW;
+        centerX = -0.68D;
+        centerZ = -0.49D;
+        saveOffsets();
+    }
+
+    public ForgeGame game() {
+        return game;
+    }
+
+    @Override
+    public void onDisable() {
+        try {
+            if (game != null) {
+                game.cleanup();
+            }
+        } catch (Throwable ignored) {
+        }
+        saveState();
+    }
+
+    private void saveState() {
+        try {
+            state.save(stateFile);
+        } catch (Exception e) {
+            getLogger().warning("保存 state.yml 失败: " + e.getMessage());
+        }
+    }
+
+    // ================================================================== 命令
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+
+        String sub = args.length > 0 ? args[0].toLowerCase(java.util.Locale.ROOT) : "";
+
+        if ("reload".equals(sub)) {
+            if (!sender.hasPermission("quench.admin")) {
+                sender.sendMessage("§c你没有权限。");
+                return true;
+            }
+            readConfig();
+            sender.sendMessage("§a[锻剑] 配置已重载：词条 " + traits.all().size()
+                    + " 个，升级得词条 " + Math.round(traits.chance() * 100) + "%。");
+            getLogger().info("配置已重载（" + traits.all().size() + " 个词条）");
+            return true;
+        }
+
+        if (!(sender instanceof Player)) {
+            sender.sendMessage("§c只有玩家能用。");
+            return true;
+        }
+
+        Player player = (Player) sender;
+
+        if ("cancel".equals(sub)) {
+            cancelRound(player);
+            return true;
+        }
+
+        if ("order".equals(sub) || "guest".equals(sub)) {
+            showOrder(player);
+            return true;
+        }
+
+        if ("tune".equals(sub)) {
+            if (!player.hasPermission("quench.admin")) {
+                player.sendMessage("§c你没有权限。");
+                return true;
+            }
+            tune(player, args);
+            return true;
+        }
+
+        if ("help".equals(sub) || "?".equals(sub)) {
+            player.sendMessage("§6§l[锻剑] §r§7玩法：");
+            player.sendMessage("§7 1. §f/forge §7领一炉：铁砧×1 + 剑胚×3 + 锤子×1");
+            player.sendMessage("§7 2. §f右键 §7放铁砧（旁边会点起营火）");
+            player.sendMessage("§7 3. §f剑胚右键营火 §7→ 烧红 2 秒变炽热之剑");
+            player.sendMessage("§7 4. §f炽热剑右键铁砧 §7→ 放上砧");
+            player.sendMessage("§7 5. §f左键铁砧 §7用锤子敲，10 次成功升 1 级（0→5 级）");
+            player.sendMessage("§7 6. §f手持剑按 Q §7卖掉；§f空手右键铁砧 §7把剑取下来（罚 "
+                    + getConfig().getInt("collect-fine", 500) + "）");
+            player.sendMessage("§7 7. §f不达标可以回炉重开一次：把剑右键营火再敲一遍");
+            player.sendMessage("§8 /forge order 看客人要什么 · /forge cancel 退掉这一炉（罚 " + cancelFine + "）");
+            return true;
+        }
+
+        giveRound(player);
+        return true;
+    }
+
+    // ================================================================== 领取一炉
+
+    private void giveRound(Player player) {
+
+        // 【0.3.0】上一炉还有剑没处理完（碎裂/卖出/收藏）就不能开下一炉
+        Round active = rounds.get(player.getUniqueId());
+        if (active != null) {
+            player.sendMessage("§c你上一炉还有 §f" + active.remaining
+                    + " §c把剑没处理完：敲碎、卖掉（Q）或者右键铁砧取下来都算处理。");
+            return;
+        }
+
+        if (usedToday(player.getUniqueId()) >= freeRoundsPerDay) {
+            int balance = balance(player.getName());
+            if (balance < roundPrice) {
+                player.sendMessage("§c今日免费炉子已用完（" + freeRoundsPerDay + " 炉），开新炉要 §6"
+                        + roundPrice + " §c旧币，你现在只有 §6" + balance + "§c。");
+                return;
+            }
+            setBalance(player.getName(), balance - roundPrice);
+            player.sendMessage("§7已扣除 §6" + roundPrice + " §7旧币（余额 " + (balance - roundPrice) + "）。");
+        }
+
+        if (freeSlots(player) < 5) {
+            player.sendMessage("§c背包至少要空出 §f5 §c格才能领取一炉（铁砧 + 3 把剑 + 锤子）。");
+            return;
+        }
+
+        String round = UUID.randomUUID().toString();
+        String owner = player.getUniqueId().toString();
+
+        // 铁砧
+        ItemStack anvil = special(Material.ANVIL, "§8§l神匠铁砧",
+                "§7右键放置在空地上开始锻造",
+                "§8铺下后会在旁边点起一炉火",
+                "§7空间需要 §f5×3 §7方块");
+        tag(anvil, "anvil", round, owner);
+
+        // 锤子
+        ItemStack hammer = special(Material.IRON_SHOVEL, "§6§l玄铁锻魂锤",
+                "§7对着铁砧上的剑敲击",
+                "§7一锤定成败",
+                "§8这一炉的成败，全在你手上");
+        tag(hammer, "hammer", round, owner);
+
+        player.getInventory().addItem(anvil, hammer);
+
+        // 三把剑胚（没有攻击力、不能用）
+        for (int i = 0; i < 3; i++) {
+            ItemStack sword = special(Material.STONE_SWORD, "§7§l未成形的剑胚",
+                    "§7放到营火上烧红，再上铁砧锻打",
+                    "§8它现在只是一块顽铁",
+                    "§8（不能拿来砍人）");
+            tag(sword, "sword", round, owner);
+            player.getInventory().addItem(sword);
+        }
+
+        incUsedToday(player.getUniqueId());
+        saveState();
+
+        // 【P5】领炉即"接单"：客人需求和 5 件东西一起定下来
+        Round state = new Round();
+        state.owner = player.getUniqueId();
+        state.id = round;
+        state.remaining = 3;
+        state.startedAt = System.currentTimeMillis();
+        state.order = ForgeOrder.generate(traits, getConfig(), new java.util.Random());
+        putRound(state);
+
+        player.sendMessage("§6§l[锻剑] §r§7这一炉交到你手上了：§f铁砧 ×1 §7· §f剑胚 ×3 §7· §f锤子 ×1");
+        player.sendMessage("§6§l[客人] §r" + state.order.summary(traits));
+        player.sendMessage("§8今日已开 " + usedToday(player.getUniqueId()) + "/" + freeRoundsPerDay + " 炉（免费的）");
+    }
+
+    /** 【P5】/forge order：再看一眼这一单的客人要什么。 */
+    private void showOrder(Player player) {
+        Round round = rounds.get(player.getUniqueId());
+        if (round == null) {
+            player.sendMessage("§c你现在没有在做的单子，先用 §f/forge §c接一单。");
+            return;
+        }
+        player.sendMessage("§6§l[客人] §r" + (round.order == null
+                ? "§7这个客人没什么特别要求。"
+                : round.order.summary(traits)));
+        player.sendMessage("§7本炉还剩 §f" + round.remaining + " §7把剑没处理。");
+    }
+
+    /**
+     * 【0.5.1】/forge tune &lt;x|y|z&gt; &lt;增量&gt; —— 现场微调剑摆在砧上的位置，不用改代码重编。
+     * <p>例：{@code /forge tune y -0.1} 让剑往下沉 0.1 格；{@code /forge tune reset} 归零。</p>
+     */
+    private void tune(Player player, String[] args) {
+
+        if (args.length >= 2 && "reset".equalsIgnoreCase(args[1])) {
+            resetOffsets();
+            if (game != null) {
+                game.refreshStand(player);
+            }
+            player.sendMessage("§a[锻剑] 摆放偏移已归零。");
+            return;
+        }
+
+        if (args.length < 3) {
+            player.sendMessage("§e[锻剑] 用法：§f/forge tune <x|y|z|yaw|cx|cz> <增量>");
+            player.sendMessage("§7例：§f/forge tune y -0.1 §7下沉、§f/forge tune yaw 35 §7转正");
+            player.sendMessage("§7当前：§fx=" + String.format("%.2f", offX)
+                    + " §fy=" + String.format("%.2f", offY)
+                    + " §fz=" + String.format("%.2f", offZ)
+                    + " §fyaw=" + String.format("%.1f", offYaw) + "°");
+            return;
+        }
+
+        String axis = args[1].toLowerCase();
+        if (!"x".equals(axis) && !"y".equals(axis) && !"z".equals(axis)
+                && !"yaw".equals(axis) && !"cx".equals(axis) && !"cz".equals(axis)) {
+            player.sendMessage("§c只能是 x / y / z / yaw / cx / cz。");
+            return;
+        }
+        double delta;
+        try {
+            delta = Double.parseDouble(args[2]);
+        } catch (NumberFormatException e) {
+            player.sendMessage("§c增量要是个数字，例：§f/forge tune y -0.1");
+            return;
+        }
+        double limit = "yaw".equals(axis) ? 180.0D : 2.0D;
+        if (Math.abs(delta) > limit) {
+            player.sendMessage("§c一次最多挪 " + limit + ("yaw".equals(axis) ? " 度。" : " 格。"));
+            return;
+        }
+
+        nudgeOffset(axis, delta);
+        if (game != null) {
+            game.refreshStand(player);
+        }
+        player.sendMessage("§a[锻剑] " + axis + " " + (delta >= 0 ? "+" : "") + delta
+                + " → §fx=" + String.format("%.2f", offX)
+                + " §fy=" + String.format("%.2f", offY)
+                + " §fz=" + String.format("%.2f", offZ)
+                + " §fyaw=" + String.format("%.1f", offYaw) + "°"
+                + " §8（砧上的剑已重新摆放）");
+    }
+
+    /** 取消接单：把这一炉的发放物收回并罚款。 */
+    private void cancelRound(Player player) {
+
+        String owner = player.getUniqueId().toString();
+        Round active = rounds.get(player.getUniqueId());
+        int removed = 0;
+
+        List<ItemStack> left = new ArrayList<ItemStack>();
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (item == null || item.getType() == Material.AIR) {
+                continue;
+            }
+            if (owner.equals(tagOf(item, keys.owner)) && !isSettled(item)) {
+                removed++;
+                continue;   // 丢弃（收回）
+            }
+            left.add(item);
+        }
+
+        if (removed == 0 && active == null) {
+            player.sendMessage("§c你手上没有未完成的炉子。");
+            return;
+        }
+
+        player.getInventory().clear();
+        for (ItemStack item : left) {
+            player.getInventory().addItem(item);
+        }
+        player.updateInventory();
+
+        // 【P5】炉子一起收掉（铁砧/营火抹掉、订单作废）
+        if (active != null) {
+            clearStructure(active);
+            rounds.remove(player.getUniqueId());
+        }
+
+        int balance = balance(player.getName());
+        int after = Math.max(0, balance - cancelFine);
+        setBalance(player.getName(), after);
+
+        player.sendMessage("§e已取消这一炉（收回 " + removed + " 件），罚款 §6" + cancelFine
+                + " §e旧币（余额 " + after + "）。");
+    }
+
+    // ================================================================== 工具
+
+    private ItemStack special(Material material, String name, String... lore) {
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(name);
+            if (lore != null && lore.length > 0) {
+                meta.setLore(java.util.Arrays.asList(lore));
+            }
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private void tag(ItemStack item, String kind, String round, String owner) {
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) {
+            return;
+        }
+        meta.getPersistentDataContainer().set(keys.kind, PersistentDataType.STRING, kind);
+        meta.getPersistentDataContainer().set(keys.round, PersistentDataType.STRING, round);
+        meta.getPersistentDataContainer().set(keys.owner, PersistentDataType.STRING, owner);
+        item.setItemMeta(meta);
+    }
+
+    public ForgeKeys keys() {
+        return keys;
+    }
+
+    public ForgeTraits traits() {
+        return traits;
+    }
+
+    public ForgePricing pricing() {
+        return pricing;
+    }
+
+    /** 读某个 PDC 标记（没有返回 null）。 */
+    public NamespacedKey keyKind() {
+        return keys.kind;
+    }
+
+    public NamespacedKey keyRound() {
+        return keys.round;
+    }
+
+    public NamespacedKey keyOwnerKey() {
+        return keys.owner;
+    }
+
+    public String tagOf(ItemStack item, NamespacedKey key) {
+        if (item == null || item.getType() == Material.AIR || item.getItemMeta() == null) {
+            return null;
+        }
+        return item.getItemMeta().getPersistentDataContainer().get(key, PersistentDataType.STRING);
+    }
+
+    private int freeSlots(Player player) {
+        int n = 0;
+        for (ItemStack item : player.getInventory().getStorageContents()) {
+            if (item == null || item.getType() == Material.AIR) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static double clamp01(double v) {
+        return Math.max(0.0D, Math.min(1.0D, v));
+    }
+
+    // ================================================================== 每日炉数
+
+    private String today() {
+        return LocalDate.now().toString();
+    }
+
+    private String dailyPath(UUID id) {
+        return "daily." + id + "." + today();
+    }
+
+    private int usedToday(UUID id) {
+        return state.getInt(dailyPath(id), 0);
+    }
+
+    private void incUsedToday(UUID id) {
+        state.set(dailyPath(id), usedToday(id) + 1);
+    }
+
+    // ================================================================== 旧币（money 计分板）
+
+    private Objective objective() {
+        Scoreboard sb = Bukkit.getScoreboardManager() == null
+                ? null : Bukkit.getScoreboardManager().getMainScoreboard();
+        if (sb == null) {
+            return null;
+        }
+        Objective obj = sb.getObjective(getConfig().getString("currency-objective", "money"));
+        return obj;
+    }
+
+    public int balanceOf(String name) {
+        return balance(name);
+    }
+
+    public void setBalanceOf(String name, int value) {
+        setBalance(name, value);
+    }
+
+    /** 加钱（售卖结算用），返回加完后的余额。 */
+    public int addBalance(String name, int delta) {
+        int after = Math.max(0, balance(name) + delta);
+        setBalance(name, after);
+        return after;
+    }
+
+    private int balance(String name) {
+        Objective obj = objective();
+        if (obj == null) {
+            return 0;
+        }
+        try {
+            org.bukkit.scoreboard.Score score = obj.getScore(name);
+            if (!score.isScoreSet()) {
+                return 0;
+            }
+            return score.getScore();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private void setBalance(String name, int value) {
+        Objective obj = objective();
+        if (obj == null) {
+            return;
+        }
+        try {
+            org.bukkit.scoreboard.Score score = obj.getScore(name);
+            score.setScore(Math.max(0, value));
+        } catch (Throwable ignored) {
+        }
+    }
+}
