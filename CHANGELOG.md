@@ -4,6 +4,21 @@ All notable changes to Quench. Version numbers follow `0.x.y` while the plugin i
 
 > **Renamed to Quench.** This project used to be called *SkyForge*. That name collides with the registered trademark of the MMO *Skyforge*, so everything was renamed: plugin name, Java package (`com.skylegacy.quench`), PDC namespace (`quench:forge_kind`) and the data folder (`plugins/Quench/`). Items handed out before the rename no longer carry a valid tag.
 
+## 1.1.0
+
+- **Random appearance on level-up**: a sword swaps to a random material on every level-up
+  (stone / iron / golden / diamond / netherite — wooden is excluded). Level, traits and progress
+  are all kept; only the material changes.
+
+## 1.0.0
+
+- **Public API**: `QuenchAPI` (read/modify level, progress, traits, price, balance) and
+  `QuenchSellEvent` (cancel or change the price before a sale).
+- **Economy adapter**: Vault -> scoreboard -> none. Detection is persisted in `economy.yml` so it is
+  not retried every operation; `/forge reload` re-detects. With no economy every money operation is
+  silently skipped and only admins get one warning.
+- Water trough quenching, customer orders, three-block layout, subtitles, totem particles.
+
 ## 0.5.8
 
 - **Fixed Q selling.** `PlayerDropItemEvent` fires *after* the server has already taken the item out
