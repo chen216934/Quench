@@ -42,7 +42,7 @@ import java.util.UUID;
 /**
  * Quench 0.1.0 —— 锻剑系统（P1：发放与校验）
  *
- * <p>玩法与全部可调数值见 README 与 config.yml。</p>
+ * <p>服主需求（完整版见交接文档《新项目_SkyForge_锻剑_需求与设计.md》）：</p>
  * <ul>
  *   <li>领一炉 = 铁砧 ×1 + 石剑 ×3 + 锤子 ×1（背包要够 5 格）；</li>
  *   <li>每天免费 2 炉，之后 1000 旧币一炉；取消接单罚 100 旧币；</li>
@@ -65,6 +65,11 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
 
     private ForgeGame game;
     private ForgeSale sale;
+    private Economy economy;
+
+    public Economy economy() {
+        return economy;
+    }
 
     /** 每个玩家当前这一炉的状态（还剩几把没处理完、铁砧/营火位置、开始时间、客人订单）。 */
     public static final class Round {
@@ -72,8 +77,12 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         public String id;
         public org.bukkit.Location anvil;
         public org.bukkit.Location campfire;
+        /** 【0.6.0】水淬用的炼药锅 */
+        public org.bukkit.Location cauldron;
         public int remaining = 3;
         public long startedAt = System.currentTimeMillis();
+        /** 【0.6.0】放铁砧时的朝向（剑一直用这个方向，不随玩家实时转） */
+        public float yaw;
         /** 【P5】这一炉的客人订单（领炉时就定下来） */
         public ForgeOrder order;
     }
@@ -135,7 +144,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         }
     }
 
-    /** 把这一炉的铁砧/营火从世界里抹掉。 */
+    /** 把这一炉的铁砧 / 营火 / 炼药锅从世界里抹掉，并回收锤子。 */
     public void clearStructure(Round round) {
         if (round == null) {
             return;
@@ -147,7 +156,36 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             if (round.campfire != null && round.campfire.getBlock().getType() == Material.CAMPFIRE) {
                 round.campfire.getBlock().setType(Material.AIR);
             }
+            if (round.cauldron != null
+                    && round.cauldron.getBlock().getType() == Material.WATER_CAULDRON) {
+                round.cauldron.getBlock().setType(Material.AIR);
+            }
         } catch (Throwable ignored) {
+        }
+        // 【0.6.0】收场时把锤子收回（服主要求）
+        Player owner = Bukkit.getPlayer(round.owner);
+        if (owner != null && owner.isOnline()) {
+            retrieveHammer(owner);
+        }
+    }
+
+    /** 把玩家身上这一炉的锤子收走。 */
+    public void retrieveHammer(Player player) {
+        org.bukkit.inventory.ItemStack[] contents = player.getInventory().getContents();
+        boolean changed = false;
+        for (int i = 0; i < contents.length; i++) {
+            org.bukkit.inventory.ItemStack item = contents[i];
+            if (item == null || item.getType() == Material.AIR) {
+                continue;
+            }
+            if ("hammer".equals(tagOf(item, keys.kind))) {
+                player.getInventory().setItem(i, null);
+                changed = true;
+            }
+        }
+        if (changed) {
+            player.updateInventory();
+            player.sendMessage("§7[锻剑] 这一炉结束了，锤子已回收。");
         }
     }
 
@@ -214,6 +252,13 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         state = YamlConfiguration.loadConfiguration(stateFile);
 
         readConfig();
+
+        // 【0.6.0】经济适配：Vault → 计分板 → 无（结果落盘，不重复探测）
+        this.economy = new Economy(this);
+        this.economy.load();
+
+        // 【1.0.0】对外 API：附属包通过 QuenchAPI.get() 访问
+        QuenchAPI.install(this);
 
         this.game = new ForgeGame(this);
         Bukkit.getPluginManager().registerEvents(game, this);
@@ -350,23 +395,43 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
     private double offY;
     private double offZ;
     private double offYaw;
+    /** 【0.6.1】剑的手/臂姿势（度）：默认 90/0/90 = 平躺 */
+    private double poseX = 90.0D;
+    private double poseY = 0.0D;
+    private double poseZ = 90.0D;
+    /** 【0.6.3】水淬时剑自己的朝向（和铁砧/营火那套分开，互不影响） */
+    private double quenchYaw = 0.0D;
+    /** 【0.6.8】铁砧方块朝向：auto / north / south / east / west */
+    private String anvilFace = "auto";
+    /** 【0.6.4】水淬剑的姿势（纵轴在这里调） */
+    private double qPoseX = 0.0D;
+    private double qPoseY = 0.0D;
+    private double qPoseZ = 0.0D;
 
     /** 【0.5.4】剑的"视觉中心"在盔甲架本地坐标里的位置（手臂在肩偏 -0.31，再沿剑身半格）。 */
     private double centerX = -0.68D;
     private double centerZ = -0.49D;
 
     /** 剑拿在手里时贴图自带 55° 的 roll，落到平面上就是歪 35°；默认把它转回来。 */
-    private static final double DEFAULT_YAW = 35.0D;
+    private static final double DEFAULT_YAW = 150.0D;
 
     private void loadOffsets() {
         if (offsetsFile == null) {
             offsetsFile = new File(getDataFolder(), "display.yml");
         }
         YamlConfiguration yml = YamlConfiguration.loadConfiguration(offsetsFile);
-        offX = yml.getDouble("x", 0.0D);
+        offX = yml.getDouble("x", 0.10D);
         offY = yml.getDouble("y", 0.0D);
         offZ = yml.getDouble("z", 0.0D);
         offYaw = yml.getDouble("yaw", DEFAULT_YAW);
+        poseX = yml.getDouble("pose-x", 90.0D);
+        poseY = yml.getDouble("pose-y", 0.0D);
+        poseZ = yml.getDouble("pose-z", 90.0D);
+        quenchYaw = yml.getDouble("quench-yaw", 0.0D);
+        anvilFace = yml.getString("anvil-face", "auto");
+        qPoseX = yml.getDouble("quench-pose-x", 0.0D);
+        qPoseY = yml.getDouble("quench-pose-y", 0.0D);
+        qPoseZ = yml.getDouble("quench-pose-z", 0.0D);
         centerX = yml.getDouble("center-x", -0.68D);
         centerZ = yml.getDouble("center-z", -0.49D);
     }
@@ -377,6 +442,14 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         yml.set("y", offY);
         yml.set("z", offZ);
         yml.set("yaw", offYaw);
+        yml.set("pose-x", poseX);
+        yml.set("pose-y", poseY);
+        yml.set("pose-z", poseZ);
+        yml.set("quench-yaw", quenchYaw);
+        yml.set("anvil-face", anvilFace);
+        yml.set("quench-pose-x", qPoseX);
+        yml.set("quench-pose-y", qPoseY);
+        yml.set("quench-pose-z", qPoseZ);
         yml.set("center-x", centerX);
         yml.set("center-z", centerZ);
         try {
@@ -399,6 +472,20 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
     }
 
     /** 盔甲架的水平朝向（度），用来把斜着的剑转正。 */
+    public double quenchYaw() { return quenchYaw; }
+
+    public String anvilFace() { return anvilFace; }
+
+    public void setAnvilFace(String face) { anvilFace = face == null ? "auto" : face.toLowerCase(); saveOffsets(); }
+
+    public double quenchPoseX() { return qPoseX; }
+    public double quenchPoseY() { return qPoseY; }
+    public double quenchPoseZ() { return qPoseZ; }
+
+    public double poseX() { return poseX; }
+    public double poseY() { return poseY; }
+    public double poseZ() { return poseZ; }
+
     public double offsetYaw() {
         return offYaw;
     }
@@ -420,6 +507,14 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             offZ += delta;
         } else if ("yaw".equals(axis)) {
             offYaw += delta;
+        } else if ("qyaw".equals(axis)) {
+            quenchYaw += delta;
+        } else if ("px".equals(axis)) {
+            poseX += delta;
+        } else if ("py".equals(axis)) {
+            poseY += delta;
+        } else if ("pz".equals(axis)) {
+            poseZ += delta;
         } else if ("cx".equals(axis)) {
             centerX += delta;
         } else if ("cz".equals(axis)) {
@@ -429,7 +524,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
     }
 
     public void resetOffsets() {
-        offX = 0.0D;
+        offX = 0.10D;
         offY = 0.0D;
         offZ = 0.0D;
         offYaw = DEFAULT_YAW;
@@ -474,9 +569,28 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
                 return true;
             }
             readConfig();
+            // 【0.6.0】重载时重新探测经济（清空"已知不存在"列表）
+            if (economy != null) {
+                economy.detect(true);
+            }
             sender.sendMessage("§a[锻剑] 配置已重载：词条 " + traits.all().size()
                     + " 个，升级得词条 " + Math.round(traits.chance() * 100) + "%。");
+            if (economy != null) {
+                sender.sendMessage(economy.describe());
+            }
             getLogger().info("配置已重载（" + traits.all().size() + " 个词条）");
+            return true;
+        }
+
+        if ("economy".equals(sub) || "eco".equals(sub)) {
+            if (!sender.hasPermission("quench.admin")) {
+                sender.sendMessage("§c你没有权限。");
+                return true;
+            }
+            if (economy != null) {
+                economy.detect(true);
+                sender.sendMessage(economy.describe());
+            }
             return true;
         }
 
@@ -486,6 +600,16 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         }
 
         Player player = (Player) sender;
+
+        // 【0.6.5】预览：召唤一把持续 20 秒的测试剑，配合 /forge tune 实时调
+        if ("preview".equals(sub)) {
+            if (!player.hasPermission("quench.admin")) {
+                player.sendMessage("§c你没有权限。");
+                return true;
+            }
+            game.preview(player, args);
+            return true;
+        }
 
         if ("cancel".equals(sub)) {
             cancelRound(player);
@@ -621,11 +745,63 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             resetOffsets();
             if (game != null) {
                 game.refreshStand(player);
+                game.refreshPreview(player);
             }
             player.sendMessage("§a[锻剑] 摆放偏移已归零。");
             return;
         }
 
+        // 【0.6.2】绝对设置，避免加减法越调越乱
+        if (args.length >= 3 && "anvilface".equalsIgnoreCase(args[1])) {
+            String f = args[2].toLowerCase();
+            if (!f.equals("auto") && !f.matches("north|south|east|west")) {
+                player.sendMessage("§c只能是 auto / north / south / east / west");
+                return;
+            }
+            setAnvilFace(f);
+            player.sendMessage("§a[锻剑] 铁砧朝向设为 §f" + f + "§a（下一炉生效，或重放铁砧）");
+            return;
+        }
+        if (args.length >= 3 && "setqyaw".equalsIgnoreCase(args[1])) {
+            try {
+                quenchYaw = Double.parseDouble(args[2]);
+                saveOffsets();
+                if (game != null) { game.refreshStand(player);
+                game.refreshPreview(player); }
+                player.sendMessage("§a[锻剑] 水淬朝向设为 §f" + quenchYaw + "°");
+            } catch (NumberFormatException e) { player.sendMessage("§c要数字。"); }
+            return;
+        }
+        if (args.length >= 3 && "setyaw".equalsIgnoreCase(args[1])) {
+            try {
+                offYaw = Double.parseDouble(args[2]);
+                saveOffsets();
+                if (game != null) {
+                    game.refreshStand(player);
+                game.refreshPreview(player);
+                }
+                player.sendMessage("§a[锻剑] yaw 设为 §f" + String.format("%.1f", offYaw) + "°");
+            } catch (NumberFormatException e) {
+                player.sendMessage("§c要数字。");
+            }
+            return;
+        }
+        if (args.length >= 5 && "setpose".equalsIgnoreCase(args[1])) {
+            try {
+                poseX = Double.parseDouble(args[2]);
+                poseY = Double.parseDouble(args[3]);
+                poseZ = Double.parseDouble(args[4]);
+                saveOffsets();
+                if (game != null) {
+                    game.refreshStand(player);
+                game.refreshPreview(player);
+                }
+                player.sendMessage("§a[锻剑] 姿势设为 §f(" + poseX + ", " + poseY + ", " + poseZ + ")");
+            } catch (NumberFormatException e) {
+                player.sendMessage("§c要三个数字。");
+            }
+            return;
+        }
         if (args.length < 3) {
             player.sendMessage("§e[锻剑] 用法：§f/forge tune <x|y|z|yaw|cx|cz> <增量>");
             player.sendMessage("§7例：§f/forge tune y -0.1 §7下沉、§f/forge tune yaw 35 §7转正");
@@ -638,7 +814,8 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
 
         String axis = args[1].toLowerCase();
         if (!"x".equals(axis) && !"y".equals(axis) && !"z".equals(axis)
-                && !"yaw".equals(axis) && !"cx".equals(axis) && !"cz".equals(axis)) {
+                && !"yaw".equals(axis) && !"cx".equals(axis) && !"cz".equals(axis)
+                && !"px".equals(axis) && !"py".equals(axis) && !"pz".equals(axis) && !"qyaw".equals(axis) && !"qx".equals(axis) && !"qy".equals(axis) && !"qz".equals(axis)) {
             player.sendMessage("§c只能是 x / y / z / yaw / cx / cz。");
             return;
         }
@@ -649,7 +826,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             player.sendMessage("§c增量要是个数字，例：§f/forge tune y -0.1");
             return;
         }
-        double limit = "yaw".equals(axis) ? 180.0D : 2.0D;
+        double limit = ("yaw".equals(axis) || axis.startsWith("p") || axis.startsWith("q")) ? 180.0D : 2.0D;
         if (Math.abs(delta) > limit) {
             player.sendMessage("§c一次最多挪 " + limit + ("yaw".equals(axis) ? " 度。" : " 格。"));
             return;
@@ -658,6 +835,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         nudgeOffset(axis, delta);
         if (game != null) {
             game.refreshStand(player);
+                game.refreshPreview(player);
         }
         player.sendMessage("§a[锻剑] " + axis + " " + (delta >= 0 ? "+" : "") + delta
                 + " → §fx=" + String.format("%.2f", offX)
@@ -674,16 +852,18 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         Round active = rounds.get(player.getUniqueId());
         int removed = 0;
 
-        List<ItemStack> left = new ArrayList<ItemStack>();
-        for (ItemStack item : player.getInventory().getContents()) {
+        // 【0.6.3】按"格子"精确删除，绝不 clear 整个背包：
+        // 原来 clear + addItem 会把手持/副手/盔甲全部重排，玩家看到的就是"盔甲被卸了、物品乱套"。
+        ItemStack[] contents = player.getInventory().getContents();
+        for (int slot = 0; slot < contents.length; slot++) {
+            ItemStack item = contents[slot];
             if (item == null || item.getType() == Material.AIR) {
                 continue;
             }
             if (owner.equals(tagOf(item, keys.owner)) && !isSettled(item)) {
+                player.getInventory().setItem(slot, null);
                 removed++;
-                continue;   // 丢弃（收回）
             }
-            left.add(item);
         }
 
         if (removed == 0 && active == null) {
@@ -691,11 +871,8 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             return;
         }
 
-        player.getInventory().clear();
-        for (ItemStack item : left) {
-            player.getInventory().addItem(item);
-        }
         player.updateInventory();
+
 
         // 【P5】炉子一起收掉（铁砧/营火抹掉、订单作废）
         if (active != null) {
@@ -828,31 +1005,15 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         return after;
     }
 
+    /** 读余额：走经济适配层（Vault → 计分板 → 无）。 */
     private int balance(String name) {
-        Objective obj = objective();
-        if (obj == null) {
-            return 0;
-        }
-        try {
-            org.bukkit.scoreboard.Score score = obj.getScore(name);
-            if (!score.isScoreSet()) {
-                return 0;
-            }
-            return score.getScore();
-        } catch (Throwable t) {
-            return 0;
-        }
+        return economy == null ? 0 : economy.provider().get(name);
     }
 
+    /** 写余额：走经济适配层；没有经济时静默跳过。 */
     private void setBalance(String name, int value) {
-        Objective obj = objective();
-        if (obj == null) {
-            return;
-        }
-        try {
-            org.bukkit.scoreboard.Score score = obj.getScore(name);
-            score.setScore(Math.max(0, value));
-        } catch (Throwable ignored) {
+        if (economy != null) {
+            economy.provider().set(name, Math.max(0, value));
         }
     }
 }

@@ -138,6 +138,15 @@ public final class ForgeItem {
         setStr(item, key, sb.toString());
     }
 
+    /** {@link #setTraitIds} 的别名：允许传空列表 = 清空词条（给 API 用）。 */
+    public static void setTraits(ItemStack item, NamespacedKey key, List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            setStr(item, key, "");
+            return;
+        }
+        setTraitIds(item, key, ids);
+    }
+
     public static List<String> emptyIfNull(List<String> list) {
         return list == null ? Collections.<String>emptyList() : list;
     }

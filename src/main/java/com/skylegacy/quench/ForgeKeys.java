@@ -52,6 +52,8 @@ public final class ForgeKeys {
     public final NamespacedKey settled;
     /** 这把剑已经回炉重开过几次 */
     public final NamespacedKey reforge;
+    /** 已经水淬过（1 = 淬过，才能卖/收藏） */
+    public final NamespacedKey quenched;
 
     public ForgeKeys(Plugin plugin) {
         kind = new NamespacedKey(plugin, "forge_kind");
@@ -69,5 +71,6 @@ public final class ForgeKeys {
         traits = new NamespacedKey(plugin, "forge_traits");
         settled = new NamespacedKey(plugin, "forge_settled");
         reforge = new NamespacedKey(plugin, "forge_reforge");
+        quenched = new NamespacedKey(plugin, "forge_quenched");
     }
 }

@@ -96,6 +96,11 @@ public final class ForgeSale implements Listener {
         double rate = ForgeItem.decimal(sword, keys.rate, plugin.baseRate(level));
         List<String> traitIds = ForgeItem.traitIds(sword, keys.traits);
 
+        // 【0.6.0】没水淬过不能卖
+        if (ForgeItem.integer(sword, keys.quenched, 0) <= 0) {
+            player.sendMessage("§c[锻剑] 这把剑还没水淬，先拿去炼药锅淬一下再卖。");
+            return;
+        }
         int market = plugin.pricing().price(level, good, rate, traitIds);
 
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
@@ -191,6 +196,19 @@ public final class ForgeSale implements Listener {
      * 事件已 cancel，原版会拿掉落物的当前内容塞回背包，塞的是空气 = 剑真的没了。
      */
     private boolean payForSword(Player player, ItemStack sword, int price, PlayerDropItemEvent event) {
+
+        // 【1.0.0】售出前事件：附属包可以取消或改价（没人监听时完全无副作用）
+        try {
+            com.skylegacy.quench.event.QuenchSellEvent sell =
+                    new com.skylegacy.quench.event.QuenchSellEvent(
+                            player, sword, ForgeItem.integer(sword, keys.level, 0), price);
+            org.bukkit.Bukkit.getPluginManager().callEvent(sell);
+            if (sell.isCancelled()) {
+                return false;
+            }
+            price = sell.getPrice();
+        } catch (Throwable ignored) {
+        }
 
         if (!consumeDropped(event)) {
             player.sendMessage("§c[锻剑] 这把剑没能卖出去，再试一次。");

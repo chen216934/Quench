@@ -74,6 +74,7 @@ public final class ForgeGame implements Listener {
     private final NamespacedKey kTraits;     // 【P4】词条 id 列表
     private final NamespacedKey kSettled;    // 【P4】已经结算过的炉号
     private final NamespacedKey kReforge;    // 【P5】回炉重开次数
+    private final NamespacedKey kQuenched;   // 【0.6.0】水淬过
     private final NamespacedKey kZen;        // 入神剩余保护锤数
     private final NamespacedKey kZenNeed;    // 【0.5.1】下一次入神还差几锤
     private final NamespacedKey kZenGauge;   // 【0.5.1】距离上次入神已经敲了几锤
@@ -109,6 +110,7 @@ public final class ForgeGame implements Listener {
         this.kTraits = k.traits;
         this.kSettled = k.settled;
         this.kReforge = k.reforge;
+        this.kQuenched = k.quenched;
         this.kZen = k.zen;
         this.kZenNeed = new NamespacedKey(plugin, "forge_zen_need");
         this.kZenGauge = new NamespacedKey(plugin, "forge_zen_gauge");
@@ -155,25 +157,41 @@ public final class ForgeGame implements Listener {
             }
         }
 
-        // 5×3 空间检查：以落点为中心，3 宽 × 5 长（含营火位）× 3 高的空间要空
-        if (!hasRoom(target)) {
-            player.sendMessage("§c周围空间不够：需要 §f5 格宽 × 3 格高 §c的空地，旁边还要能点火。");
+        /*
+         * 【0.6.0】三连排，正对玩家：水槽 → 铁砧 → 营火
+         *   以铁砧为基准，沿"玩家的左右方向"各摆一格。
+         */
+        Block cauldron = target.getRelative(leftOf(player));
+        Block fire = target.getRelative(rightOf(player));
+
+        if (!cauldron.getType().isAir() || !fire.getType().isAir()) {
+            player.sendMessage("§c左右两边要空出来放水槽和营火，先清一下。");
             return;
         }
 
-        // 放铁砧 + 相邻营火
-        target.setType(Material.ANVIL);
-        Block fire = campfireSpot(target);
-        if (fire == null) {
-            target.setType(Material.AIR);
-            player.sendMessage("§c旁边没有地方点营火，换个位置。");
+        // 3 宽 × 3 高 × 1 深
+        if (!rowIsClear(target, cauldron, fire)) {
+            player.sendMessage("§c周围空间不够：需要 §f3 格宽 × 3 格高 §c的空地。");
             return;
         }
+
+        target.setType(Material.ANVIL);
+        applyAnvilFace(target, player);
+
+
         fire.setType(Material.CAMPFIRE);
         if (fire.getBlockData() instanceof Campfire) {
             Campfire data = (Campfire) fire.getBlockData();
             data.setLit(true);
             fire.setBlockData(data);
+        }
+
+        // 满水水槽
+        cauldron.setType(Material.WATER_CAULDRON);
+        if (cauldron.getBlockData() instanceof org.bukkit.block.data.Levelled) {
+            org.bukkit.block.data.Levelled lv = (org.bukkit.block.data.Levelled) cauldron.getBlockData();
+            lv.setLevel(lv.getMaximumLevel());
+            cauldron.setBlockData(lv);
         }
 
         // 消耗铁砧
@@ -182,11 +200,8 @@ public final class ForgeGame implements Listener {
 
         structureOwner.put(locKey(target), System.currentTimeMillis());
 
-        // 【0.3.0 / 0.4.1】登记这一炉：3 把剑、位置、开始时间（1 小时后超时作废）
-        // 【P5】领炉时就已经建好 Round 和客人订单了，这里只补上铁砧/营火坐标
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
         if (round == null) {
-            // 老版本留下的铁砧（或者状态被清过）：现补一个
             round = new QuenchPlugin.Round();
             round.owner = player.getUniqueId();
             round.id = plugin.tagOf(hand, plugin.keyRound());
@@ -196,13 +211,70 @@ public final class ForgeGame implements Listener {
         }
         round.anvil = target.getLocation();
         round.campfire = fire.getLocation();
+        round.cauldron = cauldron.getLocation();
+        round.yaw = player.getLocation().getYaw();
         plugin.putRound(round);
 
-        player.sendMessage("§6§l[锻剑] §r§7铁砧架好了，旁边燃起一炉火。");
-        player.sendMessage("§7把 §f剑胚 §7放到营火上烧红，再拿锤子敲铁砧上的剑。");
+        player.sendMessage("§6§l[锻剑] §r§7炉子架好了：§f水槽 §7· §f铁砧 §7· §f营火");
+        player.sendMessage("§7剑胚 → 营火烧红 → 上砧敲 → 取下 → §b右键水槽水淬§7，淬过才能卖。");
         if (round.order != null) {
             player.sendMessage("§6§l[客人] §r" + round.order.summary(plugin.traits()));
         }
+    }
+
+    /** 【0.6.8】按 display.yml 的 anvil-face 设置铁砧朝向（auto = 不动）。 */
+    private void applyAnvilFace(Block block, Player player) {
+        String face = plugin.anvilFace();
+        if (face == null || "auto".equalsIgnoreCase(face)) {
+            // auto = 横向面对玩家：长轴沿"水槽-铁砧-营火"这一排，宽面正对玩家
+            // 行方向的反面：长轴跟"水槽-铁砧-营火"这一排同向，宽面正对玩家
+            face = rightOf(player).getOppositeFace().name();
+        }
+        try {
+            if (block.getBlockData() instanceof org.bukkit.block.data.Directional) {
+                org.bukkit.block.data.Directional dir =
+                        (org.bukkit.block.data.Directional) block.getBlockData();
+                dir.setFacing(org.bukkit.block.BlockFace.valueOf(face.toUpperCase()));
+                block.setBlockData(dir);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+    /** 【0.6.0】玩家左手方向（水平）。 */
+    private BlockFace leftOf(Player player) {
+        return rightOf(player).getOppositeFace();
+    }
+
+    /** 【0.6.0】玩家右手方向（水平）。 */
+    private BlockFace rightOf(Player player) {
+        float yaw = player.getLocation().getYaw();
+        // 归一化到 0~360
+        yaw = (yaw % 360 + 360) % 360;
+        if (yaw >= 45 && yaw < 135) {
+            return BlockFace.NORTH;   // 面向西
+        } else if (yaw >= 135 && yaw < 225) {
+            return BlockFace.EAST;    // 面向北
+        } else if (yaw >= 225 && yaw < 315) {
+            return BlockFace.SOUTH;   // 面向东
+        }
+        return BlockFace.WEST;        // 面向南
+    }
+
+    /** 三格并排 + 上方两格都要空。 */
+    private boolean rowIsClear(Block center, Block a, Block b) {
+        for (Block base : new Block[]{center, a, b}) {
+            for (int dy = 0; dy <= 2; dy++) {
+                Block block = base.getRelative(BlockFace.UP, dy);
+                if (block.getType().isSolid() || block.getType() == Material.WATER) {
+                    return false;
+                }
+            }
+            Block below = base.getRelative(BlockFace.DOWN);
+            if (below.getType().isAir()) {
+                return false;   // 下面要有地
+            }
+        }
+        return true;
     }
 
     private boolean hasRoom(Block center) {
@@ -254,6 +326,12 @@ public final class ForgeGame implements Listener {
         if (!"sword".equals(kind) && !reforge) {
             return;
         }
+        // 【0.6.0】水淬过就是定稿，不能再回炉重打
+        if (reforge && ForgeItem.integer(hand, kQuenched, 0) > 0) {
+            event.setCancelled(true);
+            event.getPlayer().sendMessage("§c这把剑已经水淬过了，不能再回炉。");
+            return;
+        }
         Block clicked = event.getClickedBlock();
         if (clicked == null || clicked.getType() != Material.CAMPFIRE) {
             return;
@@ -283,8 +361,10 @@ public final class ForgeGame implements Listener {
         sword.setAmount(1);
 
         // 剑横躺在营火上（盔甲架方案：手臂/身体摆平）
-        Location at = standLocation(clicked, CAMPFIRE_TOP);
+        Location at = standLocation(clicked, CAMPFIRE_TOP, roundYaw(event.getPlayer()));
         final ArmorStand stand = spawnFlatSword(at, sword, 90.0D);
+        // 【0.6.0】烧制时的"岩浆烧毁物品"音效
+        clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_LAVA_EXTINGUISH, 0.9F, 0.9F);
 
         // 消耗一把剑胚
         hand.setAmount(hand.getAmount() - 1);
@@ -336,7 +416,8 @@ public final class ForgeGame implements Listener {
                 if (s.getEquipment() != null) {
                     s.getEquipment().setItemInMainHand(sword);
                 }
-                s.setRightArmPose(new EulerAngle(Math.toRadians(pitchDeg), 0, Math.toRadians(90)));
+                s.setRightArmPose(new EulerAngle(Math.toRadians(plugin.poseX()),
+                        Math.toRadians(plugin.poseY()), Math.toRadians(plugin.poseZ())));
             });
             return stand;
         } catch (Throwable t) {
@@ -433,7 +514,7 @@ public final class ForgeGame implements Listener {
         ForgeItem.setDecimal(sword, kRate, plugin.baseRate(startLevel));
         render(sword);
 
-        Location at = standLocation(clicked, 1.0D);   // 铁砧面高度
+        Location at = standLocation(clicked, 1.0D, roundYaw(player));   // 铁砧面高度
         final Work made = new Work();
         made.player = player.getUniqueId();
         made.anvil = clicked.getLocation();
@@ -447,6 +528,11 @@ public final class ForgeGame implements Listener {
                 + String.format("%.1f", plugin.baseRate(startLevel)) + "%）");
     }
 
+    /** 【0.6.0】这一炉固定下来的朝向（放铁砧时记录，不随玩家实时转动）。 */
+    private float roundYaw(Player player) {
+        QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
+        return round == null ? 0.0F : round.yaw;
+    }
     /** 玩家这一炉的铁砧位置（没有就返回 null）。 */
     private org.bukkit.Location roundAnvilOf(Player player) {
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
@@ -458,8 +544,16 @@ public final class ForgeGame implements Listener {
      * 盔甲架的手臂在脚上方 {@link #SHOULDER} 处，所以把架子整体下沉，肩膀刚好落在 restY 高度。
      */
     private Location standLocation(Block block, double restY) {
+        return standLocation(block, restY, (float) plugin.offsetYaw());
+    }
 
-        double yaw = plugin.offsetYaw();
+    /**
+     * 【0.6.0】带朝向的版本。朝向来自"放铁砧时的方向"（存在 Round 里），<b>不是实时的</b>：
+     * 玩家之后怎么转视角、怎么走，剑都保持那一炉摆下去的方向。
+     */
+    private Location standLocation(Block block, double restY, float baseYaw) {
+
+        double yaw = baseYaw + plugin.offsetYaw() + 180.0D;
         /*
          * 【0.5.4】剑挂在手臂上，离盔甲架中轴有 ~0.8 格。
          * 以前只转朝向 = 绕中轴甩圈，剑会被甩到砧外面去（服主实测：转完是直的，但跑到旁边了）。
@@ -473,9 +567,15 @@ public final class ForgeGame implements Listener {
         double rotZ = cx * Math.sin(rad) + cz * Math.cos(rad);
 
         Location base = block.getLocation();
-        double x = base.getX() + 0.5D + plugin.offsetX() - rotX;
+        // 【0.6.2】x/z 偏移改成"跟随炉子朝向"的本地坐标：不管玩家面朝哪边，
+        // 同样的 x 值永远是同一个视觉方向（左/右一致），不会换个方向就反了。
+        double ox = plugin.offsetX();
+        double oz = plugin.offsetZ();
+        double offX = ox * Math.cos(rad) - oz * Math.sin(rad);
+        double offZ = ox * Math.sin(rad) + oz * Math.cos(rad);
+        double x = base.getX() + 0.5D + offX - rotX;
         double y = base.getY() + restY - SHOULDER + plugin.offsetY();
-        double z = base.getZ() + 0.5D + plugin.offsetZ() - rotZ;
+        double z = base.getZ() + 0.5D + offZ - rotZ;
 
         Location at = new Location(block.getWorld(), x, y, z);
         at.setYaw((float) yaw);
@@ -492,7 +592,7 @@ public final class ForgeGame implements Listener {
         if (work.stand != null && work.stand.isValid()) {
             work.stand.remove();
         }
-        work.stand = spawnFlatSword(standLocation(anvil, 1.0D), work.sword, 90.0D);
+        work.stand = spawnFlatSword(standLocation(anvil, 1.0D, roundYaw(player)), work.sword, 90.0D);
     }
 
     // ================================================================== 敲击
@@ -697,7 +797,7 @@ public final class ForgeGame implements Listener {
         }
 
         // 【0.5.5】每锤都出铁砧的声音（附魔/修理的那种敲击声）
-        sound(player, work, Sound.BLOCK_ANVIL_USE, 0.9F, 0.75F + random.nextFloat() * 0.45F);
+        sound(player, work, Sound.BLOCK_ANVIL_LAND, 0.8F, 0.8F + random.nextFloat() * 0.3F);
 
         /*
          * 【0.5.1】入神：可以反复进。
@@ -734,6 +834,7 @@ public final class ForgeGame implements Listener {
                     + " §7（成功率恢复到 " + String.format("%.1f", plugin.baseRate(level)) + "%）");
             flash(player, "§6§l升级！§r §fLv." + level + " §8· 成功率 "
                     + String.format("%.1f", plugin.baseRate(level)) + "%");
+            totemBurst(player, work);
             sound(player, work, Sound.ENTITY_PLAYER_LEVELUP, 0.8F, 1.2F);
         } else if (good >= 10 && level >= 5) {
             good = 10;
@@ -897,20 +998,9 @@ public final class ForgeGame implements Listener {
         }
         works.remove(work);
 
-        int fine = plugin.getConfig().getInt("collect-fine", 500);
-        int balance = plugin.balanceOf(player.getName());
-        int after = balance - fine;
-        if (after < 0) {
-            after = 0;
-        }
-        plugin.setBalanceOf(player.getName(), after);
-
-        // 【P4/P5】标记这把剑"这一炉已经结算过"（回炉后再收藏不会重复扣名额）
-        plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), work.sword, "收藏");
-
+        // 【0.6.0】取下改成免费、也不计入"处理掉一把"：只是拿去水淬 / 回炉
         player.getInventory().addItem(work.sword);
-        player.sendMessage("§6§l[锻剑] §r§7你把剑取了下来，收进行囊（罚 §6" + fine
-                + " §7旧币，余额 " + after + "）。§8手持按 Q 可以卖掉。");
+        player.sendMessage("§6§l[锻剑] §r§7你把剑取了下来。§8下一步：§b右键水槽水淬§8，淬过才能卖/收藏。");
     }
 
     private String title(int level) {
@@ -1042,6 +1132,344 @@ public final class ForgeGame implements Listener {
         return v == null ? "" : v;
     }
 
+    // ================================================================== 0.6.0 水淬 / 特效
+
+    /** 升级时的不死图腾粒子（约 5 tick）。 */
+    private void totemBurst(Player player, Work work) {
+        Location at = (work != null && work.anvil != null)
+                ? work.anvil.clone().add(0, 1.0, 0) : player.getLocation();
+        new org.bukkit.scheduler.BukkitRunnable() {
+            private int n;
+
+            @Override
+            public void run() {
+                if (n++ >= 5) {
+                    cancel();
+                    return;
+                }
+                try {
+                    at.getWorld().spawnParticle(org.bukkit.Particle.TOTEM,
+                            at.getX(), at.getY(), at.getZ(), 30, 0.35D, 0.5D, 0.35D, 0.35D);
+                } catch (Throwable ignored) {
+                }
+            }
+        }.runTaskTimer(plugin, 0L, 1L);
+    }
+
+    /** 给 API 用：重新渲染主手物品。 */
+    public void refreshItem(Player player) {
+        ItemStack item = player.getInventory().getItemInMainHand();
+        if ("forged".equals(kindOf(item))) {
+            render(item);
+            player.getInventory().setItemInMainHand(item);
+        }
+    }
+
+    /** 水淬：满水水槽 + 手持已敲好的剑右键。 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onQuench(PlayerInteractEvent event) {
+
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK || event.getHand() != EquipmentSlot.HAND) {
+            return;
+        }
+        Block clicked = event.getClickedBlock();
+        if (clicked == null || clicked.getType() != Material.WATER_CAULDRON) {
+            return;
+        }
+        Player player = event.getPlayer();
+        ItemStack hand = player.getInventory().getItemInMainHand();
+        if (!"forged".equals(kindOf(hand))) {
+            return;
+        }
+        event.setCancelled(true);
+
+        if (ForgeItem.integer(hand, kQuenched, 0) > 0) {
+            player.sendMessage("§c这把剑已经水淬过了（每把只能淬一次）。");
+            return;
+        }
+        int water = 0;
+        try {
+            if (clicked.getBlockData() instanceof org.bukkit.block.data.Levelled) {
+                water = ((org.bukkit.block.data.Levelled) clicked.getBlockData()).getLevel();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (water <= 0) {
+            player.sendMessage("§c锅里的水已经用完了（这口锅加不了水）。");
+            return;
+        }
+        try {
+            org.bukkit.block.data.Levelled lv =
+                    (org.bukkit.block.data.Levelled) clicked.getBlockData();
+            lv.setLevel(Math.max(0, water - 1));
+            clicked.setBlockData(lv);
+        } catch (Throwable ignored) {
+        }
+
+        final ItemStack sword = hand.clone();
+        sword.setAmount(1);
+        hand.setAmount(hand.getAmount() - 1);
+        player.getInventory().setItemInMainHand(hand.getAmount() <= 0 ? null : hand);
+
+        Location at = quenchLocation(clicked, player);
+        final ArmorStand stand = spawnQuenchSword(at, sword);
+        clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_LAVA_EXTINGUISH, 1.0F, 1.0F);
+        player.sendMessage("§7剑插进冷水里……§8（水 -1，2 秒后取出）");
+
+        new org.bukkit.scheduler.BukkitRunnable() {
+            @Override
+            public void run() {
+                if (stand != null && stand.isValid()) {
+                    stand.remove();
+                }
+                if (!player.isOnline()) {
+                    return;
+                }
+                if (random.nextDouble() < 0.10D) {
+                    player.sendMessage("§4✖✖ 水淬失败，剑断了！");
+                    clicked.getWorld().playSound(clicked.getLocation(),
+                            Sound.ENTITY_ITEM_BREAK, 1.0F, 0.8F);
+                    plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), sword, "水淬断了");
+                    return;
+                }
+
+                ForgeItem.setInt(sword, kQuenched, 1);
+
+                int lv = ForgeItem.integer(sword, kLevel, 0);
+                if (lv < 5 && random.nextDouble() < 0.10D) {
+                    ForgeItem.setInt(sword, kLevel, lv + 1);
+                    ForgeItem.setInt(sword, kGood, 0);
+                    ForgeItem.setDecimal(sword, kRate, plugin.baseRate(lv + 1));
+                    player.sendMessage("§6✦ 水淬激发了剑身，等级 +1 → §fLv." + (lv + 1));
+                }
+                java.util.List<String> owned = ForgeItem.traitIds(sword, kTraits);
+                if (owned.size() < plugin.traits().all().size() && random.nextDouble() < 0.10D) {
+                    ForgeTraits.Trait extra = plugin.traits().roll(random, owned);
+                    if (extra != null) {
+                        owned.add(extra.id);
+                        ForgeItem.setTraitIds(sword, kTraits, owned);
+                        player.sendMessage("§d✦ 水淬激出了词条：§r" + extra.display());
+                    }
+                }
+
+                render(sword);
+                player.getInventory().addItem(sword);
+                player.getInventory().setItemInMainHand(sword);
+                clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_LAVA_EXTINGUISH, 0.6F, 1.6F);
+                // 【0.6.1】水淬成功：冒白/黑烟
+                try {
+                    clicked.getWorld().spawnParticle(org.bukkit.Particle.CAMPFIRE_COSY_SMOKE,
+                            clicked.getX() + 0.5D, clicked.getY() + 0.9D, clicked.getZ() + 0.5D,
+                            12, 0.15D, 0.1D, 0.15D, 0.01D);
+                    clicked.getWorld().spawnParticle(org.bukkit.Particle.SMOKE_NORMAL,
+                            clicked.getX() + 0.5D, clicked.getY() + 0.8D, clicked.getZ() + 0.5D,
+                            20, 0.2D, 0.2D, 0.2D, 0.02D);
+                } catch (Throwable ignored) {
+                }
+                player.sendMessage("§b§l[锻剑] §r§b水淬成功！§7现在可以按 Q 卖掉 / 收藏了。");
+                flash(player, "§b水淬成功");
+            }
+        }.runTaskLater(plugin, 40L);
+    }
+
+    /** 【0.6.0】收藏：手持已水淬的剑，潜行右键 —— 剑归你、罚钱、算处理掉一把。 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onCollectSword(PlayerInteractEvent event) {
+
+        if (!event.getPlayer().isSneaking()) {
+            return;
+        }
+        Action action = event.getAction();
+        if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        Player player = event.getPlayer();
+        ItemStack hand = player.getInventory().getItemInMainHand();
+        if (!"forged".equals(kindOf(hand))) {
+            return;
+        }
+        if (ForgeItem.integer(hand, kQuenched, 0) <= 0) {
+            event.setCancelled(true);
+            player.sendMessage("§c先水淬，淬过才能收藏。");
+            return;
+        }
+        event.setCancelled(true);
+
+        int fine = Math.max(0, plugin.getConfig().getInt("collect-fine", 500));
+        int after = Math.max(0, plugin.balanceOf(player.getName()) - fine);
+        plugin.setBalanceOf(player.getName(), after);
+
+        plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), hand, "收藏");
+
+        player.sendMessage("§6§l[锻剑] §r§a这把剑是你的了。§7收藏罚款 §6" + fine
+                + " §7旧币（余额 " + after + "）。");
+        flash(player, "§a收藏成功 §8-" + fine);
+    }
+    /** 【0.6.1】水淬时剑摆在锅正中间（不带那套给铁砧用的中心偏移）。 */
+    private Location quenchLocation(Block cauldron, Player player) {
+        // 【0.6.7】复用铁砧那套摆法（同样姿势/朝向/居中补偿），只把面高换成锅沿 0.9
+        return standLocation(cauldron, 1.0D, roundYaw(player));
+    }
+    /** 剑尖朝下的水淬姿势（做不出很好的效果就用直立下垂）。 */
+    private ArmorStand spawnQuenchSword(Location at, ItemStack sword) {
+        try {
+            return at.getWorld().spawn(at, ArmorStand.class, s -> {
+                s.setVisible(false);
+                s.setMarker(false);
+                s.setGravity(false);
+                s.setInvulnerable(true);
+                s.setSilent(true);
+                s.setBasePlate(false);
+                s.setArms(true);
+                s.setPersistent(false);
+                if (s.getEquipment() != null) {
+                    s.getEquipment().setItemInMainHand(sword);
+                }
+                // 【0.6.4】水淬剑自己的姿势，和铁砧那套完全分开
+                s.setRightArmPose(new EulerAngle(Math.toRadians(plugin.poseX()),
+                        Math.toRadians(plugin.poseY()), Math.toRadians(plugin.poseZ())));
+            });
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 禁止用铲子熄灭我们的营火。 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onShovelCampfire(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        Block clicked = event.getClickedBlock();
+        if (clicked == null || clicked.getType() != Material.CAMPFIRE) {
+            return;
+        }
+        ItemStack hand = event.getPlayer().getInventory().getItemInMainHand();
+        if (hand != null && hand.getType().name().endsWith("_SHOVEL")) {
+            QuenchPlugin.Round round = plugin.roundOf(event.getPlayer().getUniqueId());
+            if (round != null && sameBlock(round.campfire, clicked)) {
+                event.setCancelled(true);
+                event.getPlayer().sendMessage("§7这炉火不能铲灭（整炉结束时会自己灭）。");
+            }
+        }
+    }
+
+    /** 禁止往我们的水槽里加水 / 舀水。 */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onCauldronWater(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        Block clicked = event.getClickedBlock();
+        if (clicked == null || clicked.getType() != Material.WATER_CAULDRON) {
+            return;
+        }
+        QuenchPlugin.Round round = plugin.roundOf(event.getPlayer().getUniqueId());
+        if (round == null || !sameBlock(round.cauldron, clicked)) {
+            return;
+        }
+        ItemStack hand = event.getPlayer().getInventory().getItemInMainHand();
+        if (hand == null) {
+            return;
+        }
+        Material m = hand.getType();
+        if (m == Material.WATER_BUCKET || m == Material.BUCKET || m == Material.GLASS_BOTTLE) {
+            event.setCancelled(true);
+            event.getPlayer().sendMessage("§7这口锅的水不能加也不能舀。");
+        }
+    }
+    // ================================================================== 0.6.5 预览
+
+    private ArmorStand previewStand;
+    private org.bukkit.scheduler.BukkitTask previewTask;
+    private boolean previewAnvilPose;
+
+    /** /forge preview [anvil] —— 在眼前召唤一把"试试看"的剑，20 秒后消失。 */
+    public void preview(Player player, String[] args) {
+        if (args.length >= 2 && "off".equalsIgnoreCase(args[1])) {
+            clearPreview();
+            player.sendMessage("§7预览已关闭。");
+            return;
+        }
+        previewAnvilPose = args.length >= 2 && "anvil".equalsIgnoreCase(args[1]);
+        clearPreview();
+        spawnPreview(player);
+        player.sendMessage("§a[预览] 已召唤（" + (previewAnvilPose ? "铁砧姿势" : "水淬姿势")
+                + "），20 秒后自动消失；期间 /forge tune 会实时重摆。");
+    }
+
+    private ItemStack previewSword() {
+        ItemStack item = new ItemStack(Material.STONE_SWORD);
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName("§7预览用剑");
+            item.setItemMeta(meta);
+        }
+        return item;
+    }
+
+    private void spawnPreview(Player player) {
+        try {
+            Location at = player.getLocation().add(player.getLocation().getDirection().multiply(2.0D));
+            at.add(0, 0.6D, 0);
+            at.setYaw(player.getLocation().getYaw());
+            final ArmorStand stand = at.getWorld().spawn(at, ArmorStand.class, s -> {
+                s.setVisible(false);
+                s.setGravity(false);
+                s.setInvulnerable(true);
+                s.setSilent(true);
+                s.setBasePlate(false);
+                s.setArms(true);
+                s.setPersistent(false);
+                if (s.getEquipment() != null) {
+                    s.getEquipment().setItemInMainHand(previewSword());
+                }
+                if (previewAnvilPose) {
+                    s.setRightArmPose(new EulerAngle(Math.toRadians(plugin.poseX()),
+                            Math.toRadians(plugin.poseY()), Math.toRadians(plugin.poseZ())));
+                } else {
+                    s.setRightArmPose(new EulerAngle(Math.toRadians(plugin.quenchPoseX()),
+                            Math.toRadians(plugin.quenchPoseY()), Math.toRadians(plugin.quenchPoseZ())));
+                }
+            });
+            previewStand = stand;
+            previewTask = new org.bukkit.scheduler.BukkitRunnable() {
+                @Override
+                public void run() {
+                    if (stand != null && stand.isValid()) {
+                        stand.remove();
+                    }
+                }
+            }.runTaskLater(plugin, 400L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 每次 tune 之后重摆预览。 */
+    public void refreshPreview(Player player) {
+        if (previewStand == null || !previewStand.isValid()) {
+            return;
+        }
+        if (previewTask != null) {
+            previewTask.cancel();
+            previewTask = null;
+        }
+        previewStand.remove();
+        spawnPreview(player);
+    }
+
+    private void clearPreview() {
+        if (previewTask != null) {
+            previewTask.cancel();
+            previewTask = null;
+        }
+        if (previewStand != null) {
+            if (previewStand.isValid()) {
+                previewStand.remove();
+            }
+            previewStand = null;
+        }
+    }
     private int intOf(PersistentDataContainer pdc, NamespacedKey key, int def) {
         Integer v = pdc.get(key, PersistentDataType.INTEGER);
         return v == null ? def : v.intValue();
