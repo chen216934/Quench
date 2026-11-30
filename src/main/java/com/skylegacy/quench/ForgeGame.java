@@ -1,20 +1,3 @@
-/*
- * Quench —— Minecraft Paper 锻剑玩法插件
- * Copyright (C) 2026 SkyLegacy
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
 package com.skylegacy.quench;
 
 import org.bukkit.Bukkit;
@@ -528,6 +511,26 @@ public final class ForgeGame implements Listener {
                 + String.format("%.1f", plugin.baseRate(startLevel)) + "%）");
     }
 
+    /** 【1.1.0】可用的剑外观（排除木剑）。 */
+    private static final Material[] APPEARANCES = {
+            Material.STONE_SWORD, Material.IRON_SWORD, Material.GOLDEN_SWORD,
+            Material.DIAMOND_SWORD, Material.NETHERITE_SWORD
+    };
+
+    /** 升级时随机换一把"外观"（材质变了但数据/词条/等级全保留）。 */
+    private void randomizeAppearance(ItemStack sword) {
+        try {
+            Material now = sword.getType();
+            Material next = now;
+            for (int i = 0; i < 10 && next == now; i++) {
+                next = APPEARANCES[random.nextInt(APPEARANCES.length)];
+            }
+            if (next != now) {
+                sword.setType(next);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
     /** 【0.6.0】这一炉固定下来的朝向（放铁砧时记录，不随玩家实时转动）。 */
     private float roundYaw(Player player) {
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
@@ -862,6 +865,11 @@ public final class ForgeGame implements Listener {
         // 【P4】每升 1 级按 trait-chance 概率给一个词条
         if (leveledUp) {
             maybeTrait(player, sword);
+        }
+
+        // 【1.1.0】升级随机换外观（除木剑外的所有剑）
+        if (leveledUp) {
+            randomizeAppearance(sword);
         }
 
         // 名字 / lore 跟着状态走（含词条与估价）
