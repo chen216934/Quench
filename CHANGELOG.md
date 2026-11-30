@@ -4,6 +4,13 @@ All notable changes to Quench. Version numbers follow `0.x.y` while the plugin i
 
 > **Renamed to Quench.** This project used to be called *SkyForge*. That name collides with the registered trademark of the MMO *Skyforge*, so everything was renamed: plugin name, Java package (`com.skylegacy.quench`), PDC namespace (`quench:forge_kind`) and the data folder (`plugins/Quench/`). Items handed out before the rename no longer carry a valid tag.
 
+## 0.5.8
+
+- **Fixed Q selling.** `PlayerDropItemEvent` fires *after* the server has already taken the item out
+  of the inventory, so the old code (looking for a matching item in the inventory) could never find
+  it and always printed "找不到要卖的那把剑". Selling now empties the dropped item stack instead
+  (the event is cancelled, so nothing is restored) — the sword is consumed and the money is paid.
+
 ## 0.5.7
 
 - **Final rule for taking a sword back**: anvil + **empty hand** + right-click takes the sword
@@ -85,6 +92,7 @@ All notable changes to Quench. Version numbers follow `0.x.y` while the plugin i
 
 > **已改名 Quench**：原名 SkyForge 与 MMO《Skyforge》的注册商标冲突，插件名、包名（`com.skylegacy.quench`）、PDC 命名空间（`quench:forge_kind`）、数据目录（`plugins/Quench/`）全部变更；改名之前发出去的物品不再带有效标记。
 
+- **0.5.8** 修 Q 键售卖：事件触发时物品已经离开背包，原来「从背包里找」永远失败，现改为清空掉落物。
 - **0.5.7** 取剑定稿：砧上有剑 + **空手**右键即可取下（不用蹲下）。
 - **0.5.6** 试过去掉空手限制（0.5.7 已回滚）。
 - **0.5.5** 拦掉原版铁砧 GUI；敲击反馈改屏幕中央副标题；加铁砧敲击音效。

@@ -1,5 +1,5 @@
 # 统一按文本处理，仓库内存 LF，检出时按平台
-* text=auto
+* text=auto eol=lf
 
 *.java    text diff=java
 *.md      text

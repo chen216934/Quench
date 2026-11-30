@@ -12,7 +12,7 @@
 
     <groupId>com.skylegacy</groupId>
     <artifactId>quench</artifactId>
-    <version>0.5.7</version>
+    <version>0.5.8</version>
     <packaging>jar</packaging>
 
     <name>Quench</name>

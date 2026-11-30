@@ -71,7 +71,7 @@ public final class ForgeSale implements Listener {
 
         if ("forged".equals(kind)) {
             event.setCancelled(true);
-            sell(player, stack);
+            sell(player, stack, event);
             return;
         }
 
@@ -89,7 +89,7 @@ public final class ForgeSale implements Listener {
 
     // ================================================================== 卖
 
-    private void sell(Player player, ItemStack sword) {
+    private void sell(Player player, ItemStack sword, PlayerDropItemEvent event) {
 
         int level = ForgeItem.integer(sword, keys.level, 0);
         int good = ForgeItem.integer(sword, keys.good, 0);
@@ -102,21 +102,22 @@ public final class ForgeSale implements Listener {
         ForgeOrder order = round == null ? null : round.order;
 
         if (order != null && !order.fulfilled) {
-            sellToCustomer(player, sword, level, traitIds, market, order);
+            sellToCustomer(player, sword, level, traitIds, market, order, event);
             return;
         }
-        sellToMarket(player, sword, level, traitIds, market);
+        sellToMarket(player, sword, level, traitIds, market, event);
     }
 
     /** 有订单：按客人要求判。 */
     private void sellToCustomer(Player player, ItemStack sword, int level,
-                                List<String> traitIds, int market, ForgeOrder order) {
+                                List<String> traitIds, int market, ForgeOrder order,
+                                PlayerDropItemEvent event) {
 
         // ---- 合格：客人收下，还加价
         if (order.matches(level, traitIds)) {
             double bonus = Math.max(0.0D, plugin.getConfig().getDouble("order-bonus", 0.2D));
             int price = Math.max(1, (int) Math.round(market * (1.0D + bonus)));
-            if (!payForSword(player, sword, price)) {
+            if (!payForSword(player, sword, price, event)) {
                 return;
             }
             order.fulfilled = true;
@@ -149,7 +150,7 @@ public final class ForgeSale implements Listener {
         // ---- 等级够、词条不对：50% 半价收 / 50% 不收还亏 200
         if (random.nextDouble() < 0.5D) {
             int half = Math.max(1, market / 2);
-            if (!payForSword(player, sword, half)) {
+            if (!payForSword(player, sword, half, event)) {
                 return;
             }
             order.fulfilled = true;
@@ -167,13 +168,13 @@ public final class ForgeSale implements Listener {
 
     /** 没订单 / 订单已成交：按行商价卖。 */
     private void sellToMarket(Player player, ItemStack sword, int level,
-                              List<String> traitIds, int market) {
+                              List<String> traitIds, int market, PlayerDropItemEvent event) {
 
         if (market <= 0) {
             player.sendMessage("§7[锻剑] 这把剑太糙了，行商连 §f0 §7旧币都不肯出。§8（没卖掉，剑还在你手上）");
             return;
         }
-        if (!payForSword(player, sword, market)) {
+        if (!payForSword(player, sword, market, event)) {
             return;
         }
         String traits = plugin.traits().display(traitIds);
@@ -182,11 +183,17 @@ public final class ForgeSale implements Listener {
         player.sendMessage("§8当前余额 " + plugin.balanceOf(player.getName()) + " 旧币");
     }
 
-    /** 收走剑 + 加钱 + 算处理掉一把。返回 false 表示没找到物品，别继续。 */
-    private boolean payForSword(Player player, ItemStack sword, int price) {
+    /**
+     * 收走剑 + 加钱 + 算处理掉一把。
+     *
+     * 【0.5.8】玩家按 Q 时，物品**已经先从背包里拿走了**（PlayerDropItemEvent 的时机），
+     * 所以不能再"从背包里删一个"——那样永远找不到。正确做法是把掉落物本身清空：
+     * 事件已 cancel，原版会拿掉落物的当前内容塞回背包，塞的是空气 = 剑真的没了。
+     */
+    private boolean payForSword(Player player, ItemStack sword, int price, PlayerDropItemEvent event) {
 
-        if (!takeOne(player, sword)) {
-            player.sendMessage("§c[锻剑] 没找到要卖的那把剑，再试一次。");
+        if (!consumeDropped(event)) {
+            player.sendMessage("§c[锻剑] 这把剑没能卖出去，再试一次。");
             return false;
         }
         plugin.addBalance(player.getName(), price);
@@ -199,6 +206,24 @@ public final class ForgeSale implements Listener {
             plugin.consumeOnce(round, sword, "售出");
         }
         return true;
+    }
+
+    /** 把这一次掉落的物品清空（= 被收走/卖掉），并保证原版不会把东西塞回来。 */
+    private boolean consumeDropped(PlayerDropItemEvent event) {
+
+        if (event == null) {
+            return false;
+        }
+        try {
+            org.bukkit.entity.Item drop = event.getItemDrop();
+            if (drop == null) {
+                return false;
+            }
+            drop.setItemStack(new ItemStack(Material.AIR));
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** 一句话说清楚差在哪（给客人台词用）。 */
