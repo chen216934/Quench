@@ -12,6 +12,10 @@
 
 **English** · [中文说明](#中文说明)
 
+| Heat the blank | Onto the anvil | Quench in the trough |
+|:---:|:---:|:---:|
+| ![Heating a sword blank on the campfire](docs/images/1-heat.webp) | ![A forged sword lying flat on the anvil](docs/images/2-anvil.webp) | ![Quenching the sword in the water cauldron](docs/images/3-quench.webp) |
+
 > *Quench* is just a common English word used here as the plugin's name. This project is not
 > affiliated with, endorsed by, or connected to any other product, brand or trademark that also
 > uses the name *Quench*.
@@ -324,6 +328,10 @@ See [docs/NAMES_AND_IP.md](docs/NAMES_AND_IP.md) for the per-name assessment.
 > 接单 → 烧红 → 上砧 → 敲击 → 出词条 → 卖给客人，一整套「打铁铺子」的循环，**全程无 GUI**。
 
 ## 这是什么
+
+| 烧红 | 上砧 | 水淬 |
+|:---:|:---:|:---:|
+| ![剑胚在营火上烧红](docs/images/1-heat.webp) | ![锻好的剑平躺在铁砧上](docs/images/2-anvil.webp) | ![剑放进水槽里水淬](docs/images/3-quench.webp) |
 
 - `/forge` 领一炉料：**铁砧 ×1 + 剑胚 ×3 + 锤子 ×1**，同时接下一位客人的订单；
 - 放下铁砧 → 旁边自动点起**营火**；
