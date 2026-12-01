@@ -17,6 +17,7 @@
  */
 package com.skylegacy.quench;
 
+import com.skylegacy.quench.core.QuenchTraitRegistry;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.Collection;
@@ -26,10 +27,13 @@ import java.util.Collection;
  *
  * <p>公式：</p>
  * <pre>
- *   品质 q      = 0.65 × (本级成功次数 / 10) + 0.35 × (最后一次成功率 / 100)
+ *   品质 q      = 0.65 × (本级成功次数 / 每级需要次数) + 0.35 × (最后一次成功率 / 100)
  *   基础价 base = 该等级区间最低 + (区间最高 - 最低) × q
  *   最终价      = base × (1 + 词条收入修正合计)
  * </pre>
+ *
+ * <p>每级需要次数对内置剑是 10（= 1.1.0 的数值，没变）；附属自定义的工件类型可以带自己的
+ * {@code progressPerLevel}，传进来即可。价格区间仍按等级 0~5 取（{@code price-ranges}）。</p>
  *
  * <p>等级区间（旧币，全部可在 config.yml 的 {@code price-ranges} 改）：</p>
  * <pre>
@@ -46,9 +50,9 @@ public final class ForgePricing {
     private final int[] min = new int[6];
     private final int[] max = new int[6];
 
-    private final ForgeTraits traits;
+    private final QuenchTraitRegistry traits;
 
-    public ForgePricing(ForgeTraits traits, FileConfiguration config) {
+    public ForgePricing(QuenchTraitRegistry traits, FileConfiguration config) {
         this.traits = traits;
         load(config);
     }
@@ -81,9 +85,15 @@ public final class ForgePricing {
         return max[clampLevel(level)];
     }
 
-    /** 品质 0~1（等级进度 65% + 最后一次成功率 35%）。 */
+    /** 品质 0~1（等级进度 65% + 最后一次成功率 35%），每级按 10 次成功算。 */
     public double quality(int level, int good, double rate) {
-        double progress = clamp01(Math.min(10, Math.max(0, good)) / 10.0D);
+        return quality(level, good, rate, 10);
+    }
+
+    /** 品质 0~1（等级进度 65% + 最后一次成功率 35%）。 */
+    public double quality(int level, int good, double rate, int progressPerLevel) {
+        int need = progressPerLevel <= 0 ? 10 : progressPerLevel;
+        double progress = clamp01(Math.min(need, Math.max(0, good)) / (double) need);
         double success = clamp01(Math.min(100.0D, Math.max(0.0D, rate)) / 100.0D);
         return 0.65D * progress + 0.35D * success;
     }
@@ -96,8 +106,13 @@ public final class ForgePricing {
 
     /** 一把剑的售价（旧币，>= 0）。 */
     public int price(int level, int good, double rate, Collection<String> traitIds) {
+        return price(level, good, rate, traitIds, 10);
+    }
+
+    /** 一件工件的售价（旧币，>= 0）。 */
+    public int price(int level, int good, double rate, Collection<String> traitIds, int progressPerLevel) {
         int lv = clampLevel(level);
-        double base = min[lv] + (max[lv] - min[lv]) * quality(lv, good, rate);
+        double base = min[lv] + (max[lv] - min[lv]) * quality(lv, good, rate, progressPerLevel);
         double value = base * incomeMultiplier(traitIds);
         if (value < 0.0D) {
             return 0;

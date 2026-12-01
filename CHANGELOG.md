@@ -1,8 +1,36 @@
 # Changelog
 
-All notable changes to Quench. Version numbers follow `0.x.y` while the plugin is pre-1.0.
+All notable changes to Quench. Early versions used `0.x.y`; from 1.0.0 on the plugin follows
+`major.minor.patch`.
 
 > **Renamed to Quench.** This project used to be called *SkyForge*. That name collides with the registered trademark of the MMO *Skyforge*, so everything was renamed: plugin name, Java package (`com.skylegacy.quench`), PDC namespace (`quench:forge_kind`) and the data folder (`plugins/Quench/`). Items handed out before the rename no longer carry a valid tag.
+
+## 1.2.0
+
+**Generic forging core (addon layer).** The gameplay, every number and every message are
+unchanged — what changed is that the code no longer assumes "everything is a sword".
+
+- **`QuenchItemType` (10 built-in types)**: `sword` / `axe` / `pickaxe` / `shovel` / `hoe` /
+  `helmet` / `chestplate` / `leggings` / `boots` / `shield`. A type carries the display noun, the
+  level-up appearance pool, the title ladder, `maxLevel` and `progressPerLevel`. The sword type is
+  byte-for-byte the old behaviour: same 6 titles, same 5 appearances (no wooden sword), 5 levels,
+  10 hits per level.
+- **`QuenchTraitRegistry`**: the 8 config traits are now a *runtime registry* (`builtin` owner) and
+  can still be rebuilt by `/forge reload`; addons register their own traits with an optional
+  `types: [...]` filter. `trait-chance` / `trait-positive-weight` are untouched.
+- **`QuenchBlueprint`**: "materials → product" is now data. The built-in blueprint (`sword`,
+  stone blank) is what `/forge` hands out, exactly as before; addons can register their own and
+  make one primary.
+- **Activation handshake**: `QuenchActivationEvent` + `QuenchAPI.activate(plugin)`. With
+  `activation.required: true` the core stays **dormant** when nothing activates it — no listeners,
+  no structures, no `/forge` handout, just a log line. Default `false` keeps 1.1.0 behaviour.
+  `/forge activate` and `/forge status` were added for self-testing.
+- **`QuenchItem`** handle + PDC keys `forge_type` / `forge_blueprint`. Items from 1.1.0 (no type
+  tag) are detected as `sword` by material, so old swords keep working.
+- **`QuenchHammerEvent` is now actually fired** before each hit (cancel it or change the rate).
+- `QuenchAPI` grew `item()`, `itemTypes()`, `traits()`, `blueprints()`, `registerItemType/Trait/
+  Blueprint`, `unregisterAll(plugin)`, `setPrimaryBlueprint()`, `isActive()` / `activate()`.
+- See **[docs/ADDONS.md](docs/ADDONS.md)** for the addon guide.
 
 ## 1.1.0
 
@@ -107,6 +135,15 @@ All notable changes to Quench. Version numbers follow `0.x.y` while the plugin i
 
 > **已改名 Quench**：原名 SkyForge 与 MMO《Skyforge》的注册商标冲突，插件名、包名（`com.skylegacy.quench`）、PDC 命名空间（`quench:forge_kind`）、数据目录（`plugins/Quench/`）全部变更；改名之前发出去的物品不再带有效标记。
 
+- **1.2.0** 通用锻造核心（附属兼容层）：**玩法、数值、文案全部没动**。
+  - 把写死在"剑"上的判定抽成四张表：`QuenchItemType`（内置 10 类：剑/斧/镐/锹/锄/头盔/胸甲/护腿/靴子/盾牌）、
+    `QuenchTraitRegistry`（8 条内置词条仍是 config 的，reload 照旧重建；附属于运行时注册）、
+    `QuenchBlueprint`（材料→成品，内置仍是"石剑胚→剑"）、`QuenchActivation`（激活握手）。
+  - 激活握手：`activation.required=true` 时没人激活就**待机**（不挂监听器、不发东西，只记日志）；
+    默认 `false`，行为与 1.1.0 完全一致。新增 `/forge activate`、`/forge status`。
+  - 新增 `QuenchItem` 句柄与 PDC 键 `forge_type` / `forge_blueprint`；1.1.0 的老剑按材质认成剑。
+  - `QuenchHammerEvent` 终于接进敲击判定（可取消这一锤 / 改成功率）。
+  - 附属接入看 **[docs/ADDONS.md](docs/ADDONS.md)**。
 - **0.5.8** 修 Q 键售卖：事件触发时物品已经离开背包，原来「从背包里找」永远失败，现改为清空掉落物。
 - **0.5.7** 取剑定稿：砧上有剑 + **空手**右键即可取下（不用蹲下）。
 - **0.5.6** 试过去掉空手限制（0.5.7 已回滚）。

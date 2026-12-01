@@ -28,6 +28,7 @@
 - [Configuration](#configuration)
 - [Numbers & balance](#numbers--balance)
 - [Compatibility](#compatibility)
+- [Addon API](#addon-api)
 - [Naming & IP](#naming--ip)
 - [License](#license)
 - [中文说明](#中文说明)
@@ -86,6 +87,8 @@ Design details that are deliberate:
 | `/forge order` | same | show the current customer's requirements |
 | `/forge help` | same | in-game help |
 | `/forge reload` | `quench.admin` | reload `config.yml` |
+| `/forge status` | `quench.admin` | core state + how many types / traits / blueprints are registered |
+| `/forge activate` | `quench.admin` | self-test: wake a dormant core (`activation.required: true`) |
 | `/forge tune <x\|y\|z\|yaw\|cx\|cz> <delta>` | `quench.admin` | nudge where the sword rests (saved to `display.yml`) |
 | `/forge tune reset` | `quench.admin` | reset the display offsets |
 
@@ -109,7 +112,7 @@ required. To hook Vault or another currency, replace `balance()` / `setBalance()
 
 ```bash
 mvn clean package
-# output: target/Quench-0.5.8.jar
+# output: target/Quench-1.2.0.jar
 ```
 
 The only dependency is `io.papermc.paper:paper-api:1.20.1-R0.1-SNAPSHOT` (`provided`);
@@ -139,6 +142,12 @@ Everything lives in `plugins/Quench/config.yml` and is hot-reloadable with `/for
 | `collect-fine` | `500` | taking the sword off the anvil |
 | `abandon-fine` | `200` | pressing F to give up |
 | `reforge-limit` | `1` | re-forges per sword |
+
+### Activation
+
+| Key | Default | Description |
+|---|---|---|
+| `activation.required` | `false` | `false` = the core is a complete game on its own (same as 1.1.0). `true` = the core stays **dormant** until an addon (or `/forge activate`) activates it: no listeners, no structures, `/forge` hands out nothing, just one log line. |
 
 ### Hammering
 
@@ -243,6 +252,51 @@ price   = lerp(min, max, quality) * (1 + sum of trait income modifiers)
   carrying that tag in the other plugin.
 - Swords are rendered with **armor stands only** — no display entities — so plain 1.20.1 is enough.
 
+## Addon API
+
+**1.2.0** turned the sword-only assumptions into a small, runtime-extensible core. The built-in
+gameplay, its numbers and its messages are unchanged — an addon can add its own *item types*,
+*traits* and *blueprints* without touching Quench's code.
+
+```java
+public void onEnable() {
+    QuenchAPI api = QuenchAPI.get();
+    if (api == null) {
+        return;                                   // Quench not installed
+    }
+    api.activate(this);                           // handshake: "I'm here, start the core"
+    api.registerTrait(this, new QuenchTrait("soul", "噬魂的", "§5", 0.25D));
+    api.registerBlueprint(this, QuenchBlueprint.builder("greatsword", myType)
+            .materials(Material.IRON_SWORD)
+            .blank(Material.STONE_SWORD)
+            .displayName("§6§l裁决巨剑")
+            .build());
+}
+
+public void onDisable() {
+    QuenchAPI api = QuenchAPI.get();
+    if (api != null) {
+        api.unregisterAll(this);
+    }
+}
+```
+
+- **`QuenchAPI`** — items (`item()`, `isQuenchItem()`), level / progress / traits / price,
+  registries, activation. Everything is null-safe.
+- **`QuenchItemType`** — 10 built-in types (`sword`, `axe`, `pickaxe`, `shovel`, `hoe`, `helmet`,
+  `chestplate`, `leggings`, `boots`, `shield`); each carries the display noun, the level-up
+  appearance pool, the title ladder, `maxLevel` and `progressPerLevel`.
+- **`QuenchTrait`** — runtime traits with an optional per-type filter; the 8 config traits are
+  just the `builtin` ones and are still rebuilt by `/forge reload`.
+- **`QuenchBlueprint`** — "materials → product"; the built-in `sword` blueprint is what `/forge`
+  hands out, exactly as before.
+- **Events** — `QuenchActivationEvent`, `QuenchHammerEvent` (cancel a hit / change its rate),
+  `QuenchSellEvent` (cancel a sale / change the price).
+- **Old items** — nothing to migrate: items from 1.1.0 have no `forge_type` tag and are detected
+  as `sword` by material.
+
+Full guide: **[docs/ADDONS.md](docs/ADDONS.md)**.
+
 ## Naming & IP
 
 All in-game names (sword titles, traits, item names) are **self-coined generic Chinese
@@ -312,6 +366,8 @@ See [docs/NAMES_AND_IP.md](docs/NAMES_AND_IP.md) for the per-name assessment.
 | `/forge order` | 同上 | 查看当前客人要什么 |
 | `/forge help` | 同上 | 玩法提示 |
 | `/forge reload` | `quench.admin` | 重载 `config.yml` |
+| `/forge status` | `quench.admin` | 核心状态 + 各注册表里内置/附属各有多少 |
+| `/forge activate` | `quench.admin` | 自测：把待机的核心叫醒（`activation.required: true` 时用） |
 | `/forge tune <x\|y\|z\|yaw\|cx\|cz> <增量>` | `quench.admin` | 微调剑的摆放（存 `display.yml`） |
 | `/forge tune reset` | `quench.admin` | 摆放偏移归零 |
 
@@ -331,7 +387,7 @@ See [docs/NAMES_AND_IP.md](docs/NAMES_AND_IP.md) for the per-name assessment.
 
 ```bash
 mvn clean package
-# 产物：target/Quench-0.5.8.jar
+# 产物：target/Quench-1.2.0.jar
 ```
 
 只依赖 `io.papermc.paper:paper-api:1.20.1-R0.1-SNAPSHOT`（`provided`），不需要 shade 任何东西。
@@ -347,7 +403,10 @@ mvn clean package
 - `break-share-by-level`：**碎裂率按等级递增递减**，低级高（防刷钱）、高级低（让 Lv.5 出得来），
   模拟 5 万把，Lv.5 出世率约 **9.7%**；
 - `price-ranges`：`q = 0.65×(本级进度/10) + 0.35×(当前成功率/100)`，
-  `价 = 区间按 q 插值 × (1 + 词条收入合计)`。
+  `价 = 区间按 q 插值 × (1 + 词条收入合计)`；
+- `activation.required`：`false`（默认）= 核心自己就是完整玩法，和 1.1.0 一样；
+  `true` = 没人激活就**待机**（不挂监听器、不发东西、只记日志），
+  作者自测用 `/forge activate`，附属在 `onEnable` 里调 `QuenchAPI.get().activate(this)`。
 
 ## 兼容性
 
@@ -361,6 +420,47 @@ mvn clean package
 - 与 **SkySkill** 剑技系统共存：SkySkill 识别 `quench:forge_kind` 标记，
   **不会把锻剑的剑当成剑技武器**（不触发剑技、也不吞掉 Q 键售卖）；
 - 剑用盔甲架摆，**不依赖展示实体**。
+
+## 附属 API
+
+**1.2.0** 把原来写死在"剑"上的判定抽成了运行时注册表，内置玩法、数值、文案全部没动。
+附属插件可以注册自己的**工件类型 / 词条 / 蓝图**，不用改 Quench 的源码：
+
+```java
+public void onEnable() {
+    QuenchAPI api = QuenchAPI.get();
+    if (api == null) {
+        return;                                   // 没装 Quench
+    }
+    api.activate(this);                           // 握手：告诉核心"我在跑"
+    api.registerTrait(this, new QuenchTrait("soul", "噬魂的", "§5", 0.25D));
+    api.registerBlueprint(this, QuenchBlueprint.builder("greatsword", myType)
+            .materials(Material.IRON_SWORD)
+            .blank(Material.STONE_SWORD)
+            .displayName("§6§l裁决巨剑")
+            .build());
+}
+
+public void onDisable() {
+    QuenchAPI api = QuenchAPI.get();
+    if (api != null) {
+        api.unregisterAll(this);
+    }
+}
+```
+
+- **`QuenchAPI`**：物品（`item()` / `isQuenchItem()`）、等级 / 进度 / 词条 / 价格、
+  三张注册表、激活状态；所有方法对 null 都安全；
+- **`QuenchItemType`**：内置 10 类（剑 / 斧 / 镐 / 锹 / 锄 / 头盔 / 胸甲 / 护腿 / 靴子 / 盾牌），
+  每类带名词、升级外观池、称号表、`maxLevel`、`progressPerLevel`；
+- **`QuenchTrait`**：运行时词条，可限定只对某几类工件生效；config 里那 8 条就是"内置"词条，
+  `/forge reload` 照旧重建；
+- **`QuenchBlueprint`**："材料 → 成品"；内置只有 `sword`（石剑胚 → 剑），就是原来的发放；
+- **事件**：`QuenchActivationEvent`、`QuenchHammerEvent`（取消这一锤 / 改成功率）、
+  `QuenchSellEvent`（取消售卖 / 改价）；
+- **老物品不用迁移**：1.1.0 的剑没有 `forge_type` 标记，按材质认成 `sword`，照样能敲能卖。
+
+完整指南见 **[docs/ADDONS.md](docs/ADDONS.md)**。
 
 ## 命名与版权
 

@@ -17,6 +17,8 @@
  */
 package com.skylegacy.quench;
 
+import com.skylegacy.quench.core.QuenchTrait;
+import com.skylegacy.quench.core.QuenchTraitRegistry;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.ArrayList;
@@ -55,7 +57,7 @@ public final class ForgeOrder {
 
     // ================================================================== 生成
 
-    public static ForgeOrder generate(ForgeTraits traits, FileConfiguration config, Random random) {
+    public static ForgeOrder generate(QuenchTraitRegistry traits, FileConfiguration config, Random random) {
 
         ForgeOrder order = new ForgeOrder();
 
@@ -112,11 +114,11 @@ public final class ForgeOrder {
     }
 
     /** 客人要的词条只从正面词条里点（客人不会点名要"碎裂的"）。 */
-    private static List<String> pickTraits(ForgeTraits traits, Random random, int count) {
+    private static List<String> pickTraits(QuenchTraitRegistry traits, Random random, int count) {
 
-        List<ForgeTraits.Trait> positive = new ArrayList<ForgeTraits.Trait>();
-        List<ForgeTraits.Trait> all = new ArrayList<ForgeTraits.Trait>();
-        for (ForgeTraits.Trait trait : traits.all()) {
+        List<QuenchTrait> positive = new ArrayList<QuenchTrait>();
+        List<QuenchTrait> all = new ArrayList<QuenchTrait>();
+        for (QuenchTrait trait : traits.all()) {
             all.add(trait);
             if (!trait.negative()) {
                 positive.add(trait);
@@ -127,9 +129,9 @@ public final class ForgeOrder {
         }
 
         List<String> picked = new ArrayList<String>();
-        List<ForgeTraits.Trait> pool = new ArrayList<ForgeTraits.Trait>(positive);
+        List<QuenchTrait> pool = new ArrayList<QuenchTrait>(positive);
         while (picked.size() < count && !pool.isEmpty()) {
-            ForgeTraits.Trait trait = pool.remove(random.nextInt(pool.size()));
+            QuenchTrait trait = pool.remove(random.nextInt(pool.size()));
             picked.add(trait.id);
         }
         return picked;
@@ -168,14 +170,23 @@ public final class ForgeOrder {
 
     // ================================================================== 显示
 
-    public String summary(ForgeTraits traits) {
+    public String summary(QuenchTraitRegistry traits) {
+        return summary(traits, "剑");
+    }
+
+    /**
+     * 客人的要求（{@code noun} 是工件名词：剑 / 斧 / 头盔……，内置玩法传"剑"）。
+     */
+    public String summary(QuenchTraitRegistry traits, String noun) {
+
+        String thing = noun == null || noun.trim().isEmpty() ? "剑" : noun.trim();
 
         StringBuilder sb = new StringBuilder();
-        sb.append("§7客人要 §fLv.").append(requiredLevel).append("+ §7的剑");
+        sb.append("§7客人要 §fLv.").append(requiredLevel).append("+ §7的").append(thing);
 
         StringBuilder names = new StringBuilder();
         for (String id : requiredTraits) {
-            ForgeTraits.Trait trait = traits.byId(id);
+            QuenchTrait trait = traits.byId(id);
             String name = trait == null ? id : trait.display();
             if (names.length() > 0) {
                 names.append("§7、");

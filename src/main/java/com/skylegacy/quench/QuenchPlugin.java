@@ -17,6 +17,12 @@
  */
 package com.skylegacy.quench;
 
+import com.skylegacy.quench.core.QuenchBlueprint;
+import com.skylegacy.quench.core.QuenchCore;
+import com.skylegacy.quench.core.QuenchItem;
+import com.skylegacy.quench.core.QuenchItemType;
+import com.skylegacy.quench.core.QuenchTraitRegistry;
+import com.skylegacy.quench.event.QuenchActivationEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -40,7 +46,7 @@ import java.util.Random;
 import java.util.UUID;
 
 /**
- * Quench 0.1.0 —— 锻剑系统（P1：发放与校验）
+ * Quench 1.2.0 —— 锻剑玩法 + 通用锻造核心（附属兼容层）
  *
  * <p>服主需求（完整版见交接文档《新项目_SkyForge_锻剑_需求与设计.md》）：</p>
  * <ul>
@@ -50,7 +56,9 @@ import java.util.UUID;
  *   <li>剑没有攻击力/剑技，不能放置；锤子只是用来敲。</li>
  * </ul>
  *
- * <p>P1 只做"发东西 + 校验 + 扣钱"，场景（营火/铁砧/敲击/词条/售卖/订单）在后续阶段。</p>
+ * <p>1.2.0 起，写死在"剑"上的判定挪进了 {@link QuenchCore}（类型 / 词条 / 蓝图 / 激活四张表），
+ * 附属插件通过 {@link QuenchAPI} 注册自己的玩法；<b>没有附属时核心自己就是完整玩法，
+ * 数值与文案与 1.1.0 一致</b>。</p>
  */
 public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
 
@@ -60,15 +68,25 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
     private File stateFile;
     private YamlConfiguration state;
 
-    private ForgeTraits traits;
+    /** 1.2.0：类型 / 词条 / 蓝图 / 激活 都在这里 */
+    private QuenchCore core;
+
     private ForgePricing pricing;
 
     private ForgeGame game;
     private ForgeSale sale;
     private Economy economy;
 
+    /** 玩法是否已经挂上（待机时是 false，一个监听器都不注册） */
+    private boolean booted;
+
     public Economy economy() {
         return economy;
+    }
+
+    /** 核心注册表容器（内部用；附属请走 {@link QuenchAPI}）。 */
+    public QuenchCore core() {
+        return core;
     }
 
     /** 每个玩家当前这一炉的状态（还剩几把没处理完、铁砧/营火位置、开始时间、客人订单）。 */
@@ -178,7 +196,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             if (item == null || item.getType() == Material.AIR) {
                 continue;
             }
-            if ("hammer".equals(tagOf(item, keys.kind))) {
+            if (QuenchItem.KIND_HAMMER.equals(tagOf(item, keys.kind))) {
                 player.getInventory().setItem(i, null);
                 changed = true;
             }
@@ -251,6 +269,10 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         stateFile = new File(getDataFolder(), "state.yml");
         state = YamlConfiguration.loadConfiguration(stateFile);
 
+        // 【1.2.0】通用锻造核心：类型 / 词条 / 蓝图 / 激活 四张注册表
+        core = new QuenchCore(keys, this::boot);
+        QuenchCore.install(core);
+
         readConfig();
 
         // 【0.6.0】经济适配：Vault → 计分板 → 无（结果落盘，不重复探测）
@@ -260,22 +282,63 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         // 【1.0.0】对外 API：附属包通过 QuenchAPI.get() 访问
         QuenchAPI.install(this);
 
+        if (getCommand("forge") != null) {
+            getCommand("forge").setExecutor(this);
+        }
+
+        /*
+         * 【1.2.0】激活握手：
+         *   1) 先给已启用的附属发一次 QuenchActivationEvent（它们可以当场激活）；
+         *   2) activation.required=false（默认）时，核心自己激活自己 —— 行为和 1.1.0 完全一样；
+         *   3) 还是没人激活 = 待机：不挂监听器、不生成任何东西，只记日志。
+         */
+        Bukkit.getPluginManager().callEvent(new QuenchActivationEvent(this, core.activation()));
+        if (!core.activation().required() && !core.activation().active()) {
+            core.activation().activate(getName());
+        }
+        if (!core.activation().active()) {
+            getLogger().info("Quench " + getDescription().getVersion()
+                    + " 已加载，但通用锻造核心在待机（activation.required=true 且没有附属激活）。");
+            getLogger().info("自测：/forge activate　|　附属：打开时调用 QuenchAPI.get().activate(this)");
+            return;
+        }
+
+        getLogger().info("Quench " + getDescription().getVersion() + " enabled（每日免费 "
+                + freeRoundsPerDay + " 炉，之后 " + roundPrice + " 旧币/炉，取消罚 " + cancelFine
+                + "，词条 " + core.traits().size() + " 个 / 升级 "
+                + Math.round(core.traits().chance() * 100) + "% 得）");
+    }
+
+    /**
+     * 【1.2.0】挂上玩法：监听器 + 超时巡检。只挂一次。
+     *
+     * <p>被激活握手调用（{@code /forge activate}、附属激活、或者默认自己激活自己）。
+     * 待机状态下这个世界里不会有任何锻炉，{@code /forge} 也不会发东西。</p>
+     */
+    public void boot() {
+        if (booted) {
+            return;
+        }
+        booted = true;
+
         this.game = new ForgeGame(this);
         Bukkit.getPluginManager().registerEvents(game, this);
 
         this.sale = new ForgeSale(this);
         Bukkit.getPluginManager().registerEvents(sale, this);
 
-        if (getCommand("forge") != null) {
-            getCommand("forge").setExecutor(this);
-        }
-
         // 每分钟巡检一次超时炉子（1 小时）
         Bukkit.getScheduler().runTaskTimer(this, this::sweepTimeouts, 200L, 1200L);
 
-        getLogger().info("Quench " + getDescription().getVersion() + " enabled（每日免费 "
-                + freeRoundsPerDay + " 炉，之后 " + roundPrice + " 旧币/炉，取消罚 " + cancelFine
-                + "，词条 " + traits.all().size() + " 个 / 升级 " + Math.round(traits.chance() * 100) + "% 得）");
+        getLogger().info("通用锻造核心已激活（激活方：" + core.activation().ownerText()
+                + "；类型 " + core.itemTypes().size() + " / 词条 " + core.traits().size()
+                + " / 蓝图 " + core.blueprints().size() + "，/forge 发放蓝图："
+                + core.blueprints().primaryId() + "）");
+    }
+
+    /** 玩法挂上了没有（待机 = false）。 */
+    public boolean booted() {
+        return booted;
     }
 
     /** 读配置（onEnable 与 /forge reload 共用）。 */
@@ -285,13 +348,14 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         roundPrice = Math.max(0, getConfig().getInt("round-price", 1000));
         cancelFine = Math.max(0, getConfig().getInt("cancel-fine", 100));
 
-        if (traits == null) {
-            traits = new ForgeTraits(getConfig());
-        } else {
-            traits.load(getConfig());
-        }
+        core.activation().setRequired(getConfig().getBoolean("activation.required", false));
+
+        // 内置 8 条词条照旧从 config 重建；附属注册的词条不受影响
+        core.traits().load(getConfig());
+        core.baseRate(level -> baseRate(level));
+
         if (pricing == null) {
-            pricing = new ForgePricing(traits, getConfig());
+            pricing = new ForgePricing(core.traits(), getConfig());
         } else {
             pricing.load(getConfig());
         }
@@ -546,6 +610,12 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         } catch (Throwable ignored) {
         }
         saveState();
+        // 【1.2.0】把对外 API 与核心静态入口一起收掉，热重载时不会指向一个已经关掉的插件
+        try {
+            QuenchAPI.uninstall();
+            QuenchCore.uninstall();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void saveState() {
@@ -569,16 +639,69 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
                 return true;
             }
             readConfig();
+            // 【1.2.0】重载之后如果配置不再要求"必须附属激活"，顺手把核心叫醒
+            if (!booted && !core.activation().required()) {
+                core.activation().activate(getName());
+            }
             // 【0.6.0】重载时重新探测经济（清空"已知不存在"列表）
             if (economy != null) {
                 economy.detect(true);
             }
-            sender.sendMessage("§a[锻剑] 配置已重载：词条 " + traits.all().size()
-                    + " 个，升级得词条 " + Math.round(traits.chance() * 100) + "%。");
+            sender.sendMessage("§a[锻剑] 配置已重载：词条 " + core.traits().size()
+                    + " 个，升级得词条 " + Math.round(core.traits().chance() * 100) + "%。");
             if (economy != null) {
                 sender.sendMessage(economy.describe());
             }
-            getLogger().info("配置已重载（" + traits.all().size() + " 个词条）");
+            getLogger().info("配置已重载（" + core.traits().size() + " 个词条）");
+            return true;
+        }
+
+        /*
+         * 【1.2.0】激活握手：
+         *   /forge activate —— 管理员自测用（归属 selftest），让待机的核心当场开工；
+         *   /forge status   —— 看核心状态、注册表里有多少内置/附属的东西。
+         */
+        if ("activate".equals(sub)) {
+            if (!sender.hasPermission("quench.admin")) {
+                sender.sendMessage("§c你没有权限。");
+                return true;
+            }
+            boolean woke = core.activation().activate(com.skylegacy.quench.core.QuenchActivation.SELFTEST);
+            sender.sendMessage((woke ? "§a[锻剑] 核心已被自测激活。" : "§7[锻剑] 核心早就是激活状态。")
+                    + " §7激活方：" + core.activation().ownerText());
+            if (woke) {
+                sender.sendMessage("§7现在可以 §f/forge §7领一炉试试；玩法与 1.1.0 完全一致。");
+            }
+            return true;
+        }
+
+        if ("status".equals(sub) || "info".equals(sub)) {
+            if (!sender.hasPermission("quench.admin")) {
+                sender.sendMessage("§c你没有权限。");
+                return true;
+            }
+            sender.sendMessage("§6§l[锻剑] §r§7通用锻造核心 " + getDescription().getVersion());
+            sender.sendMessage("§7 状态：" + (booted ? "§a已激活" : "§c待机")
+                    + " §8· 激活方 §f" + core.activation().ownerText()
+                    + " §8· 必须附属激活：" + (core.activation().required() ? "§a是" : "§7否"));
+            sender.sendMessage("§7 类型 §f" + core.itemTypes().size()
+                    + " §8（内置 " + core.itemTypes().countByOwner(QuenchItemType.BUILTIN_OWNER)
+                    + " / 附属 " + (core.itemTypes().size()
+                    - core.itemTypes().countByOwner(QuenchItemType.BUILTIN_OWNER)) + "）"
+                    + " §8· §7词条 §f" + core.traits().size()
+                    + " §8（内置 " + core.traits().countByOwner(com.skylegacy.quench.core.QuenchTrait.BUILTIN_OWNER)
+                    + " / 附属 " + (core.traits().size()
+                    - core.traits().countByOwner(com.skylegacy.quench.core.QuenchTrait.BUILTIN_OWNER)) + "）");
+            sender.sendMessage("§7 蓝图 §f" + core.blueprints().size()
+                    + " §8（/forge 发：§f" + core.blueprints().primaryId() + "§8）");
+            StringBuilder types = new StringBuilder();
+            for (QuenchItemType type : core.itemTypes().all()) {
+                if (types.length() > 0) {
+                    types.append("§8, §7");
+                }
+                types.append(type.id());
+            }
+            sender.sendMessage("§8 类型：" + types);
             return true;
         }
 
@@ -600,6 +723,19 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         }
 
         Player player = (Player) sender;
+
+        if ("help".equals(sub) || "?".equals(sub)) {
+            sendHelp(player);
+            return true;
+        }
+
+        // 【1.2.0】待机状态：除了 help / status，玩法指令一律不响应、不发东西
+        if (!booted) {
+            player.sendMessage("§c[锻剑] 通用锻造核心在待机中（还没有玩法激活它）。");
+            player.sendMessage("§7管理员：§f/forge activate §7自测　·　附属：onEnable 里调用 "
+                    + "§fQuenchAPI.get().activate(this)");
+            return true;
+        }
 
         // 【0.6.5】预览：召唤一把持续 20 秒的测试剑，配合 /forge tune 实时调
         if ("preview".equals(sub)) {
@@ -630,22 +766,33 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             return true;
         }
 
-        if ("help".equals(sub) || "?".equals(sub)) {
-            player.sendMessage("§6§l[锻剑] §r§7玩法：");
-            player.sendMessage("§7 1. §f/forge §7领一炉：铁砧×1 + 剑胚×3 + 锤子×1");
-            player.sendMessage("§7 2. §f右键 §7放铁砧（旁边会点起营火）");
-            player.sendMessage("§7 3. §f剑胚右键营火 §7→ 烧红 2 秒变炽热之剑");
-            player.sendMessage("§7 4. §f炽热剑右键铁砧 §7→ 放上砧");
-            player.sendMessage("§7 5. §f左键铁砧 §7用锤子敲，10 次成功升 1 级（0→5 级）");
-            player.sendMessage("§7 6. §f手持剑按 Q §7卖掉；§f空手右键铁砧 §7把剑取下来（罚 "
-                    + getConfig().getInt("collect-fine", 500) + "）");
-            player.sendMessage("§7 7. §f不达标可以回炉重开一次：把剑右键营火再敲一遍");
-            player.sendMessage("§8 /forge order 看客人要什么 · /forge cancel 退掉这一炉（罚 " + cancelFine + "）");
-            return true;
-        }
-
         giveRound(player);
         return true;
+    }
+
+    /** 【1.2.0】/forge help：把整条玩法链和所有子指令一次说清楚。 */
+    private void sendHelp(Player player) {
+        boolean dormant = !booted;
+        player.sendMessage("§6§l[锻剑] §r§7玩法：");
+        player.sendMessage("§7 1. §f/forge §7领一炉：铁砧×1 + 剑胚×3 + 锤子×1");
+        player.sendMessage("§7 2. §f右键 §7放铁砧（旁边会摆出水槽、点起营火）");
+        player.sendMessage("§7 3. §f剑胚右键营火 §7→ 烧红 2 秒变炽热之剑");
+        player.sendMessage("§7 4. §f炽热剑右键铁砧 §7→ 放上砧");
+        player.sendMessage("§7 5. §f左键铁砧 §7用锤子敲，10 次成功升 1 级（0→5 级）");
+        player.sendMessage("§7 6. §f空手右键铁砧 §7把剑取下来（免费）→ §b右键水槽水淬§7（每把一次）");
+        player.sendMessage("§7 7. §f手持剑按 Q §7卖掉　·　§f潜行右键 §7收藏（罚 "
+                + getConfig().getInt("collect-fine", 500) + "）　·　§fF §7放弃（罚 "
+                + getConfig().getInt("abandon-fine", 200) + "）");
+        player.sendMessage("§7 8. §f不达标可以回炉重开一次：把剑右键营火再敲一遍");
+        player.sendMessage("§8 玩家：§f/forge order§8 看客人要什么　·　§f/forge cancel§8 退掉这一炉（罚 "
+                + cancelFine + "）");
+        if (player.hasPermission("quench.admin")) {
+            player.sendMessage("§8 管理：§f/forge reload§8 重载配置　·　§f/forge status§8 核心状态　·　"
+                    + "§f/forge activate§8 激活自测　·　§f/forge tune <x|y|z|yaw|...>§8 微调摆放");
+        }
+        if (dormant) {
+            player.sendMessage("§c 注意：核心现在是待机状态，上面的玩法要有人激活才生效（§f/forge activate§c）。");
+        }
     }
 
     // ================================================================== 领取一炉
@@ -671,8 +818,14 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
             player.sendMessage("§7已扣除 §6" + roundPrice + " §7旧币（余额 " + (balance - roundPrice) + "）。");
         }
 
+        // 【1.2.0】这一炉发什么胚子由"主蓝图"决定（默认 = 内置剑蓝图，石剑胚，和 1.1.0 一样）
+        QuenchBlueprint blueprint = core.blueprints().primary();
+        QuenchItemType type = blueprint == null ? core.itemTypes().sword() : blueprint.type();
+        Material blankMaterial = blueprint == null ? Material.STONE_SWORD : blueprint.blank();
+
         if (freeSlots(player) < 5) {
-            player.sendMessage("§c背包至少要空出 §f5 §c格才能领取一炉（铁砧 + 3 把剑 + 锤子）。");
+            player.sendMessage("§c背包至少要空出 §f5 §c格才能领取一炉（铁砧 + 3 "
+                    + type.classifier() + type.noun() + " + 锤子）。");
             return;
         }
 
@@ -684,25 +837,29 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
                 "§7右键放置在空地上开始锻造",
                 "§8铺下后会在旁边点起一炉火",
                 "§7空间需要 §f5×3 §7方块");
-        tag(anvil, "anvil", round, owner);
+        tag(anvil, QuenchItem.KIND_ANVIL, round, owner);
 
         // 锤子
         ItemStack hammer = special(Material.IRON_SHOVEL, "§6§l玄铁锻魂锤",
                 "§7对着铁砧上的剑敲击",
                 "§7一锤定成败",
                 "§8这一炉的成败，全在你手上");
-        tag(hammer, "hammer", round, owner);
+        tag(hammer, QuenchItem.KIND_HAMMER, round, owner);
 
         player.getInventory().addItem(anvil, hammer);
 
-        // 三把剑胚（没有攻击力、不能用）
+        // 三把胚子（没有攻击力、不能用）
         for (int i = 0; i < 3; i++) {
-            ItemStack sword = special(Material.STONE_SWORD, "§7§l未成形的剑胚",
+            ItemStack blank = special(blankMaterial, "§7§l未成形的" + type.noun() + "胚",
                     "§7放到营火上烧红，再上铁砧锻打",
                     "§8它现在只是一块顽铁",
                     "§8（不能拿来砍人）");
-            tag(sword, "sword", round, owner);
-            player.getInventory().addItem(sword);
+            tag(blank, QuenchItem.KIND_BLANK, round, owner);
+            ForgeItem.setStr(blank, keys.type, type.id());
+            if (blueprint != null) {
+                ForgeItem.setStr(blank, keys.blueprint, blueprint.id());
+            }
+            player.getInventory().addItem(blank);
         }
 
         incUsedToday(player.getUniqueId());
@@ -714,11 +871,12 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         state.id = round;
         state.remaining = 3;
         state.startedAt = System.currentTimeMillis();
-        state.order = ForgeOrder.generate(traits, getConfig(), new java.util.Random());
+        state.order = ForgeOrder.generate(core.traits(), getConfig(), new java.util.Random());
         putRound(state);
 
-        player.sendMessage("§6§l[锻剑] §r§7这一炉交到你手上了：§f铁砧 ×1 §7· §f剑胚 ×3 §7· §f锤子 ×1");
-        player.sendMessage("§6§l[客人] §r" + state.order.summary(traits));
+        player.sendMessage("§6§l[锻剑] §r§7这一炉交到你手上了：§f铁砧 ×1 §7· §f"
+                + type.noun() + "胚 ×3 §7· §f锤子 ×1");
+        player.sendMessage("§6§l[客人] §r" + state.order.summary(core.traits(), type.noun()));
         player.sendMessage("§8今日已开 " + usedToday(player.getUniqueId()) + "/" + freeRoundsPerDay + " 炉（免费的）");
     }
 
@@ -731,7 +889,8 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         }
         player.sendMessage("§6§l[客人] §r" + (round.order == null
                 ? "§7这个客人没什么特别要求。"
-                : round.order.summary(traits)));
+                : round.order.summary(core.traits(),
+                        core.blueprints().primary() == null ? "剑" : core.blueprints().primary().type().noun())));
         player.sendMessage("§7本炉还剩 §f" + round.remaining + " §7把剑没处理。");
     }
 
@@ -918,8 +1077,9 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         return keys;
     }
 
-    public ForgeTraits traits() {
-        return traits;
+    /** 词条注册表（内置 8 条 + 附属注册的）。 */
+    public QuenchTraitRegistry traits() {
+        return core.traits();
     }
 
     public ForgePricing pricing() {

@@ -1,13 +1,13 @@
 name: Quench
-version: 1.1.0
+version: 1.2.0
 main: com.skylegacy.quench.QuenchPlugin
 api-version: '1.20'
 author: SkyLegacy
-description: 锻剑系统：铁砧 / 剑胚 / 锤子，敲击成神兵
+description: 锻造玩法：铁砧 / 剑胚 / 锤子，敲击成神兵；通用锻造核心支持附属自定义工件
 commands:
   forge:
     description: 领取一炉锻造材料
-    usage: /forge [cancel|order|help|reload|tune|economy]
+    usage: /forge [cancel|order|help|reload|status|activate|tune|economy]
     aliases: [duanjian, 锻剑]
     permission: quench.use
 permissions:

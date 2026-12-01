@@ -1,5 +1,27 @@
+/*
+ * Quench —— Minecraft Paper 锻剑玩法插件
+ * Copyright (C) 2026 SkyLegacy
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
 package com.skylegacy.quench;
 
+import com.skylegacy.quench.core.QuenchBlueprint;
+import com.skylegacy.quench.core.QuenchItem;
+import com.skylegacy.quench.core.QuenchItemType;
+import com.skylegacy.quench.core.QuenchTrait;
+import com.skylegacy.quench.event.QuenchHammerEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -108,7 +130,7 @@ public final class ForgeGame implements Listener {
             return;
         }
         ItemStack hand = event.getPlayer().getInventory().getItemInMainHand();
-        if (!"anvil".equals(kindOf(hand))) {
+        if (!QuenchItem.KIND_ANVIL.equals(kindOf(hand))) {
             return;
         }
         Block clicked = event.getClickedBlock();
@@ -305,14 +327,15 @@ public final class ForgeGame implements Listener {
         }
         ItemStack hand = event.getPlayer().getInventory().getItemInMainHand();
         String kind = kindOf(hand);
-        boolean reforge = "forged".equals(kind);
-        if (!"sword".equals(kind) && !reforge) {
+        boolean reforge = QuenchItem.KIND_FORGED.equals(kind);
+        if (!QuenchItem.KIND_BLANK.equals(kind) && !reforge) {
             return;
         }
+        String noun = nounOf(hand);
         // 【0.6.0】水淬过就是定稿，不能再回炉重打
         if (reforge && ForgeItem.integer(hand, kQuenched, 0) > 0) {
             event.setCancelled(true);
-            event.getPlayer().sendMessage("§c这把剑已经水淬过了，不能再回炉。");
+            event.getPlayer().sendMessage("§c这" + typeOf(hand).classifier() + noun + "已经水淬过了，不能再回炉。");
             return;
         }
         Block clicked = event.getClickedBlock();
@@ -331,7 +354,8 @@ public final class ForgeGame implements Listener {
             int limit = Math.max(0, plugin.getConfig().getInt("reforge-limit", 1));
             int used = ForgeItem.integer(hand, kReforge, 0);
             if (used >= limit) {
-                event.getPlayer().sendMessage("§c这把剑已经重开过了（每把最多 " + limit + " 次）。");
+                event.getPlayer().sendMessage("§c这" + typeOf(hand).classifier() + noun
+                        + "已经重开过了（每" + typeOf(hand).classifier() + "最多 " + limit + " 次）。");
                 return;
             }
             ForgeItem.setInt(hand, kReforge, used + 1);
@@ -354,8 +378,8 @@ public final class ForgeGame implements Listener {
         player.getInventory().setItemInMainHand(hand.getAmount() <= 0 ? null : hand);
 
         player.sendMessage(reforge
-                ? "§7把剑送回炉子里回火……§8（等级和词条都还在）"
-                : "§7剑胚放进火里了，等它烧红……");
+                ? "§7把" + noun + "送回炉子里回火……§8（等级和词条都还在）"
+                : "§7" + noun + "胚放进火里了，等它烧红……");
 
         new BukkitRunnable() {
             @Override
@@ -369,16 +393,16 @@ public final class ForgeGame implements Listener {
                 ItemStack hot = sword.clone();
                 ItemMeta meta = hot.getItemMeta();
                 if (meta != null) {
-                    meta.setDisplayName("§c§l炽热之剑");
+                    meta.setDisplayName("§c§l炽热之" + noun);
                     List<String> lore = new ArrayList<String>();
-                    lore.add("§7烧得通红的剑身，只能再撑一小会儿");
+                    lore.add("§7烧得通红的" + noun + "身，只能再撑一小会儿");
                     lore.add("§7右键铁砧把它放上去");
                     meta.setLore(lore);
-                    meta.getPersistentDataContainer().set(kKind, PersistentDataType.STRING, "hotsword");
+                    meta.getPersistentDataContainer().set(kKind, PersistentDataType.STRING, QuenchItem.KIND_HOT);
                     hot.setItemMeta(meta);
                 }
                 player.getInventory().addItem(hot);
-                player.sendMessage("§6§l[锻剑] §r§c剑烧红了！§7右键铁砧把它放上去。");
+                player.sendMessage("§6§l[锻剑] §r§c" + noun + "烧红了！§7右键铁砧把它放上去。");
             }
         }.runTaskLater(plugin, 40L);
     }
@@ -442,7 +466,8 @@ public final class ForgeGame implements Listener {
          * 另外：**手里拿着任何锻剑的东西（炽热剑 / 已锻剑 / 锤子）右键铁砧也一律拦**，
          * 这样就算 round 状态丢了、或者砧是别处捡的，也不会把东西塞进铁砧界面。
          */
-        boolean holdingForge = "hotsword".equals(kind) || "forged".equals(kind) || "hammer".equals(kind);
+        boolean holdingForge = QuenchItem.KIND_HOT.equals(kind)
+                || QuenchItem.KIND_FORGED.equals(kind) || QuenchItem.KIND_HAMMER.equals(kind);
         boolean ours = holdingForge
                 || (work != null && sameBlock(work.anvil, clicked))
                 || sameBlock(roundAnvilOf(player), clicked);
@@ -457,17 +482,19 @@ public final class ForgeGame implements Listener {
         if (work != null && sameBlock(work.anvil, clicked)) {
             event.setCancelled(true);
             if (hand != null && hand.getType() != Material.AIR) {
-                player.sendMessage("§c要空着手才能把剑取下来（现在手里拿着东西）。");
+                player.sendMessage("§c要空着手才能把" + nounOf(work.sword) + "取下来（现在手里拿着东西）。");
                 return;
             }
             collect(player, work);
             return;
         }
 
-        if (!"hotsword".equals(kind)) {
-            // 手里不是烧红的剑：GUI 已经拦掉了，这里只给个提示，别的什么都不做
-            if (ours && "forged".equals(kind)) {
-                player.sendMessage("§7这把剑已经锻过了。想继续敲的话，先 §f把剑右键营火回炉§7。");
+        if (!QuenchItem.KIND_HOT.equals(kind)) {
+            // 手里不是烧红的工件：GUI 已经拦掉了，这里只给个提示，别的什么都不做
+            if (ours && QuenchItem.KIND_FORGED.equals(kind)) {
+                String noun = nounOf(hand);
+                player.sendMessage("§7这" + typeOf(hand).classifier() + noun
+                        + "已经锻过了。想继续敲的话，先 §f把" + noun + "右键营火回炉§7。");
             }
             return;
         }
@@ -482,8 +509,16 @@ public final class ForgeGame implements Listener {
 
         // 【P4】上了砧它就是"已开始锻造的剑"，标记成 forged
         // 【P5】回炉的剑要保留等级/词条/进度，只有全新的剑胚才从头开始
+        // 【1.2.0】类型在这里归一：老物品没写 forge_type 就按材质补上
+        QuenchItemType type = typeOf(sword);
+        ForgeItem.setStr(sword, plugin.keys().type, type.id());
+        QuenchBlueprint blueprint = blueprintOf(sword);
+        if (blueprint != null && blueprint.product() != null && sword.getType() != blueprint.product()) {
+            // 蓝图指定了成品外观才换（内置剑蓝图没指定，保持原材质，和 1.1.0 一样）
+            sword.setType(blueprint.product());
+        }
         boolean fresh = !ForgeItem.hasInt(sword, kLevel);
-        ForgeItem.setStr(sword, kKind, "forged");
+        ForgeItem.setStr(sword, kKind, QuenchItem.KIND_FORGED);
         if (fresh) {
             ForgeItem.setInt(sword, kLevel, 0);
             ForgeItem.setInt(sword, kGood, 0);
@@ -505,28 +540,31 @@ public final class ForgeGame implements Listener {
         made.stand = spawnFlatSword(at, sword, 90.0D);
         works.add(made);
 
-        player.sendMessage("§6§l[锻剑] §r§7剑已经放上铁砧，拿 §f锤子 §7左键敲它。");
+        player.sendMessage("§6§l[锻剑] §r§7" + type.noun() + "已经放上铁砧，拿 §f锤子 §7左键敲它。");
         sound(player, made, Sound.BLOCK_ANVIL_PLACE, 0.8F, 1.1F);
         sendBar(player, "§e举锤敲击开始（成功率 "
                 + String.format("%.1f", plugin.baseRate(startLevel)) + "%）");
     }
 
-    /** 【1.1.0】可用的剑外观（排除木剑）。 */
-    private static final Material[] APPEARANCES = {
-            Material.STONE_SWORD, Material.IRON_SWORD, Material.GOLDEN_SWORD,
-            Material.DIAMOND_SWORD, Material.NETHERITE_SWORD
-    };
-
-    /** 升级时随机换一把"外观"（材质变了但数据/词条/等级全保留）。 */
-    private void randomizeAppearance(ItemStack sword) {
+    /**
+     * 【1.1.0】升级时随机换一把"外观"（材质变了但数据/词条/等级全保留）。
+     *
+     * <p>【1.2.0】候选外观来自工件类型：内置剑仍然是 石 / 铁 / 金 / 钻石 / 下界合金，
+     * <b>不含木剑</b>，随机方式和 1.1.0 一模一样。</p>
+     */
+    private void randomizeAppearance(ItemStack item) {
         try {
-            Material now = sword.getType();
+            java.util.List<Material> pool = typeOf(item).appearances();
+            if (pool == null || pool.isEmpty()) {
+                return;
+            }
+            Material now = item.getType();
             Material next = now;
             for (int i = 0; i < 10 && next == now; i++) {
-                next = APPEARANCES[random.nextInt(APPEARANCES.length)];
+                next = pool.get(random.nextInt(pool.size()));
             }
             if (next != now) {
-                sword.setType(next);
+                item.setType(next);
             }
         } catch (Throwable ignored) {
         }
@@ -608,7 +646,7 @@ public final class ForgeGame implements Listener {
             return;
         }
         ItemStack hand = event.getPlayer().getInventory().getItemInMainHand();
-        if (!"hammer".equals(kindOf(hand))) {
+        if (!QuenchItem.KIND_HAMMER.equals(kindOf(hand))) {
             return;
         }
         Block clicked = event.getClickedBlock();
@@ -620,7 +658,7 @@ public final class ForgeGame implements Listener {
 
         Work work = workOf(player.getUniqueId());
         if (work == null || !sameBlock(work.anvil, clicked)) {
-            player.sendMessage("§c铁砧上没有待锻的剑。");
+            player.sendMessage("§c铁砧上没有待锻的" + primaryNoun() + "。");
             return;
         }
         event.setCancelled(true);
@@ -652,7 +690,7 @@ public final class ForgeGame implements Listener {
         ItemStack target;
         if (work != null) {
             target = work.sword;
-        } else if ("forged".equals(kindOf(inHand))) {
+        } else if (QuenchItem.KIND_FORGED.equals(kindOf(inHand))) {
             target = inHand;
         } else {
             return;
@@ -679,9 +717,11 @@ public final class ForgeGame implements Listener {
         plugin.setBalanceOf(player.getName(), after);
         plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), sword, "放弃");
 
-        player.sendMessage("§6§l[锻剑] §r§7你把这把敲不动的剑当废铁扔了，罚 §6" + fine
-                + " §7旧币（余额 " + after + "）。");
-        player.sendActionBar(net.kyori.adventure.text.Component.text("§8[锻剑] §c已放弃这把剑"));
+        String noun = nounOf(sword);
+        player.sendMessage("§6§l[锻剑] §r§7你把这" + typeOf(sword).classifier() + "敲不动的" + noun
+                + "当废铁扔了，罚 §6" + fine + " §7旧币（余额 " + after + "）。");
+        player.sendActionBar(net.kyori.adventure.text.Component.text("§8[锻剑] §c已放弃这"
+                + typeOf(sword).classifier() + noun));
     }
 
     /** 从背包里拿走一个和 target 同款的物品（先看主手）。 */
@@ -738,8 +778,26 @@ public final class ForgeGame implements Listener {
         int zenGauge = intOf(pdc, kZenGauge, 0);
         int zenNeed = intOf(pdc, kZenNeed, plugin.zenNeedMin());
 
+        // 【1.2.0】等级上限 / 每级需要几次成功，都来自工件类型（内置剑 = 5 级 / 10 次，没变）
+        QuenchItemType type = typeOf(sword);
+        int maxLevel = type.maxLevel();
+        int need = type.progressPerLevel();
+        String noun = type.noun();
+        String cls = type.classifier();
+
         // 【0.5.1】成功率是"这把剑"自己的状态，一锤一锤往下掉，不跨剑共享
         double rate = ForgeItem.decimal(sword, kRate, plugin.baseRate(level));
+
+        /*
+         * 【1.2.0】敲击前事件：附属包可以取消这一锤，或者改这次的成功率。
+         * 没有附属监听时完全没副作用——判定和 1.1.0 一模一样。
+         */
+        QuenchHammerEvent beforeHit = new QuenchHammerEvent(player, sword, level, rate);
+        Bukkit.getPluginManager().callEvent(beforeHit);
+        if (beforeHit.isCancelled()) {
+            return;
+        }
+        rate = beforeHit.getSuccessRate();
 
         boolean hitSuccess = random.nextDouble() * 100.0D < rate;
 
@@ -752,7 +810,7 @@ public final class ForgeGame implements Listener {
                 flash(player, "§a✔ 这一锤漂亮 §8(+1)");
             } else if (roll < successShare + bigShare) {
                 good += 3;
-                flash(player, "§6✦ 大成功！剑身嗡鸣 §8(+3)");
+                flash(player, "§6✦ 大成功！" + noun + "身嗡鸣 §8(+3)");
                 sound(player, work, Sound.BLOCK_ANVIL_USE, 1.0F, 1.4F);
             } else {
                 flash(player, "§e… 没进也没退 §8(+0)");
@@ -766,17 +824,17 @@ public final class ForgeGame implements Listener {
             if (roll < damage) {
                 if (good > 0) {
                     good -= 1;
-                    flash(player, "§c✖ 锤偏了，剑身受损 §8(-1)");
+                    flash(player, "§c✖ 锤偏了，" + noun + "身受损 §8(-1)");
                 } else {
                     flash(player, "§c✖ 锤偏了 §8(本级还没攒下成功次数)");
                 }
             } else if (roll < damage + shatter) {
                 if (zen > 0) {
                     // 保护锤，这一锤算在"入神 4 锤"里，扣次数在下面统一做
-                    flash(player, "§b✦ 入神护住了这把剑 §8(碎裂被抵消)");
+                    flash(player, "§b✦ 入神护住了这" + cls + noun + " §8(碎裂被抵消)");
                 } else {
-                    flash(player, "§4✖✖ 剑碎了！");
-                    player.sendMessage("§4✖✖ §c剑碎了……这一把没了。");
+                    flash(player, "§4✖✖ " + noun + "碎了！");
+                    player.sendMessage("§4✖✖ §c" + noun + "碎了……这一" + cls + "没了。");
                     sound(player, work, Sound.BLOCK_ANVIL_BREAK, 1.0F, 0.8F);
                     sound(player, work, Sound.ENTITY_ITEM_BREAK, 1.0F, 0.9F);
                     breakWork(work, player);
@@ -787,7 +845,7 @@ public final class ForgeGame implements Listener {
                         int fine = Math.max(0, plugin.getConfig().getInt("order-demanding-fine", 1000));
                         int after = Math.max(0, plugin.balanceOf(player.getName()) - fine);
                         plugin.setBalanceOf(player.getName(), after);
-                        player.sendMessage("§c[客人] 刁难客人大怒：剑碎了，罚你 §6" + fine
+                        player.sendMessage("§c[客人] 刁难客人大怒：" + noun + "碎了，罚你 §6" + fine
                                 + " §c旧币（余额 " + after + "）。");
                     }
                     // 【0.3.0】碎一把 = 这一炉少一把（回炉过的剑不重复扣）
@@ -795,7 +853,7 @@ public final class ForgeGame implements Listener {
                     return;
                 }
             } else {
-                flash(player, "§7· 锤子滑开了，剑身纹丝不动 §8(无影响)");
+                flash(player, "§7· 锤子滑开了，" + noun + "身纹丝不动 §8(无影响)");
             }
         }
 
@@ -827,9 +885,9 @@ public final class ForgeGame implements Listener {
             }
         }
 
-        // 升级：10 次成功
+        // 升级：攒够 need 次成功升 1 级
         boolean leveledUp = false;
-        if (good >= 10 && level < 5) {
+        if (good >= need && level < maxLevel) {
             level += 1;
             good = 0;
             leveledUp = true;
@@ -839,9 +897,9 @@ public final class ForgeGame implements Listener {
                     + String.format("%.1f", plugin.baseRate(level)) + "%");
             totemBurst(player, work);
             sound(player, work, Sound.ENTITY_PLAYER_LEVELUP, 0.8F, 1.2F);
-        } else if (good >= 10 && level >= 5) {
-            good = 10;
-            player.sendMessage("§6§l[锻剑] §r§6满级了（Lv.5），再敲也没用。");
+        } else if (good >= need && level >= maxLevel) {
+            good = need;
+            player.sendMessage("§6§l[锻剑] §r§6满级了（Lv." + maxLevel + "），再敲也没用。");
         }
 
         // 【0.5.1】每锤掉 1.5~2 个点；升级则恢复（但不完全）到该等级的初始成功率
@@ -864,7 +922,7 @@ public final class ForgeGame implements Listener {
 
         // 【P4】每升 1 级按 trait-chance 概率给一个词条
         if (leveledUp) {
-            maybeTrait(player, sword);
+            maybeTrait(player, sword, type);
         }
 
         // 【1.1.0】升级随机换外观（除木剑外的所有剑）
@@ -876,11 +934,11 @@ public final class ForgeGame implements Listener {
         render(sword);
         syncStand(work, sword);
 
-        sendBar(player, barText(level, good, rate, zen, zenGauge, zenNeed));
+        sendBar(player, barText(level, good, rate, zen, zenGauge, zenNeed, need));
     }
 
     /** 【P4】升级时抽词条（不重复；抽满了就跳过）。【P5】按订单倾斜到客人点名的词条。 */
-    private void maybeTrait(Player player, ItemStack sword) {
+    private void maybeTrait(Player player, ItemStack sword, QuenchItemType type) {
 
         if (!plugin.traits().shouldRoll(random)) {
             return;
@@ -897,8 +955,9 @@ public final class ForgeGame implements Listener {
             }
         }
 
-        ForgeTraits.Trait trait = wanted == null
-                ? plugin.traits().roll(random, owned)
+        // 【1.2.0】只从"这个工件类型能出的词条"里抽（内置剑 = 全部 8 条，概率没变）
+        QuenchTrait trait = wanted == null
+                ? plugin.traits().roll(random, owned, type.id())
                 : plugin.traits().byId(wanted);
         if (trait == null) {
             return;
@@ -925,11 +984,13 @@ public final class ForgeGame implements Listener {
         int good = ForgeItem.integer(sword, kGood, 0);
         double rate = ForgeItem.decimal(sword, kRate, plugin.baseRate(level));
         List<String> traitIds = ForgeItem.traitIds(sword, kTraits);
+        QuenchItemType type = typeOf(sword);
+        int need = type.progressPerLevel();
 
         String prefix = plugin.traits().display(traitIds);
         // 【0.5.1】成功率直接标在剑名上，几把剑放一起也能一眼分出来
         meta.setDisplayName((prefix.isEmpty() ? "" : prefix + " ")
-                + "§6§l" + title(level) + " §7Lv." + level + " §8· §a"
+                + "§6§l" + titleOf(sword, level) + " §7Lv." + level + " §8· §a"
                 + String.format("%.1f", rate) + "%");
 
         double miss = Math.max(0.0D, 100.0D - rate);
@@ -938,7 +999,7 @@ public final class ForgeGame implements Listener {
         double nothing = plugin.missNothingShare();
 
         List<String> lore = new ArrayList<String>();
-        lore.add("§7等级 §f" + level + " §8· §7本级进度 §f" + Math.min(good, 10) + "/10");
+        lore.add("§7等级 §f" + level + " §8· §7本级进度 §f" + Math.min(good, need) + "/" + need);
         lore.add("");
         lore.add("§7下一锤成功率 §a" + String.format("%.1f", rate) + "%");
         lore.add("§8命中 §7" + fmt(rate) + "%§8：§a成功 " + fmt(rate * plugin.hitSuccessShare())
@@ -952,7 +1013,7 @@ public final class ForgeGame implements Listener {
             lore.add("");
             lore.add("§8——— 词条 ———");
             for (String id : traitIds) {
-                ForgeTraits.Trait trait = plugin.traits().byId(id);
+                QuenchTrait trait = plugin.traits().byId(id);
                 if (trait == null) {
                     continue;
                 }
@@ -962,7 +1023,7 @@ public final class ForgeGame implements Listener {
         }
         lore.add("");
         lore.add("§8———");
-        lore.add("§7行商估价 §a" + plugin.pricing().price(level, good, rate, traitIds) + " §7旧币");
+        lore.add("§7行商估价 §a" + plugin.pricing().price(level, good, rate, traitIds, need) + " §7旧币");
         lore.add("§8手持按 Q 出售 · 按 F 放弃");
 
         meta.setLore(lore);
@@ -975,7 +1036,7 @@ public final class ForgeGame implements Listener {
     }
 
     /** action bar：成功率 + 损坏/碎裂 + 进度/等级（+ 入神/放弃提示）。 */
-    private String barText(int level, int good, double rate, int zen, int zenGauge, int zenNeed) {
+    private String barText(int level, int good, double rate, int zen, int zenGauge, int zenNeed, int need) {
 
         double miss = Math.max(0.0D, 100.0D - rate);
         double damage = plugin.damageShare(level);
@@ -985,7 +1046,7 @@ public final class ForgeGame implements Listener {
         sb.append("§7成功率 §a").append(String.format("%.1f", rate)).append("%");
         sb.append(" §8| §7损坏 §c").append(fmt(miss * damage)).append("%");
         sb.append(" §8| §7碎裂 §4").append(fmt(miss * shatter)).append("%");
-        sb.append(" §8| §7Lv.").append(level).append(" §f").append(Math.min(good, 10)).append("/10");
+        sb.append(" §8| §7Lv.").append(level).append(" §f").append(Math.min(good, need)).append("/").append(need);
 
         if (zen > 0) {
             sb.append(" §8| §b入神 ").append(zen);
@@ -1008,18 +1069,21 @@ public final class ForgeGame implements Listener {
 
         // 【0.6.0】取下改成免费、也不计入"处理掉一把"：只是拿去水淬 / 回炉
         player.getInventory().addItem(work.sword);
-        player.sendMessage("§6§l[锻剑] §r§7你把剑取了下来。§8下一步：§b右键水槽水淬§8，淬过才能卖/收藏。");
+        player.sendMessage("§6§l[锻剑] §r§7你把" + nounOf(work.sword)
+                + "取了下来。§8下一步：§b右键水槽水淬§8，淬过才能卖/收藏。");
     }
 
-    private String title(int level) {
-        switch (level) {
-            case 5: return "✦ 神话之剑 ✦";
-            case 4: return "传说 · 无名神兵";
-            case 3: return "史诗 · 千锤利刃";
-            case 2: return "精良 · 寒芒长剑";
-            case 1: return "寻常 · 新锻之剑";
-            default: return "粗胚 · 未成之刃";
+    /**
+     * 【1.2.0】工件称号：物品所在蓝图给了 displayName 就用它，否则用类型自己的称号表。
+     * 内置的剑 = 1.1.0 那串称号（粗胚 · 未成之刃 …… ✦ 神话之剑 ✦），一字不差。
+     */
+    private String titleOf(ItemStack item, int level) {
+        QuenchBlueprint blueprint = blueprintOf(item);
+        if (blueprint != null && blueprint.displayName() != null
+                && !blueprint.displayName().trim().isEmpty()) {
+            return blueprint.displayName();
         }
+        return typeOf(item).title(level);
     }
 
     /** 把成功率显示到"完美度"那条栏（action bar）。 */
@@ -1064,8 +1128,9 @@ public final class ForgeGame implements Listener {
         if (work.stand != null && work.stand.isValid()) {
             work.stand.remove();
         }
+        String noun = work.sword == null ? primaryNoun() : nounOf(work.sword);
         works.remove(work);
-        player.sendActionBar(net.kyori.adventure.text.Component.text("§4[锻剑] 剑碎了……这一炉结束了"));
+        player.sendActionBar(net.kyori.adventure.text.Component.text("§4[锻剑] " + noun + "碎了……这一炉结束了"));
     }
 
     /** 关闭某人的工件；giveBack=true 把剑还给他。 */
@@ -1135,6 +1200,27 @@ public final class ForgeGame implements Listener {
         return plugin.tagOf(item, kKind);
     }
 
+    /** 【1.2.0】这件工件属于哪种类型（老物品没写 type 时按材质兜底成剑）。 */
+    private QuenchItemType typeOf(ItemStack item) {
+        return plugin.core().typeOf(item);
+    }
+
+    /** 类型的中文名词（剑 / 斧 / 头盔……），拼玩家文案用。 */
+    private String nounOf(ItemStack item) {
+        return typeOf(item).noun();
+    }
+
+    /** 这件东西用的是哪张蓝图（认不出返回 null）。 */
+    private QuenchBlueprint blueprintOf(ItemStack item) {
+        return plugin.core().blueprintOf(item);
+    }
+
+    /** 【1.2.0】主蓝图的中文名词（默认蓝图 = 剑）。 */
+    private String primaryNoun() {
+        QuenchBlueprint blueprint = plugin.core().blueprints().primary();
+        return blueprint == null ? "剑" : blueprint.type().noun();
+    }
+
     private String strOf(PersistentDataContainer pdc, NamespacedKey key) {
         String v = pdc.get(key, PersistentDataType.STRING);
         return v == null ? "" : v;
@@ -1167,7 +1253,7 @@ public final class ForgeGame implements Listener {
     /** 给 API 用：重新渲染主手物品。 */
     public void refreshItem(Player player) {
         ItemStack item = player.getInventory().getItemInMainHand();
-        if ("forged".equals(kindOf(item))) {
+        if (QuenchItem.KIND_FORGED.equals(kindOf(item))) {
             render(item);
             player.getInventory().setItemInMainHand(item);
         }
@@ -1186,13 +1272,17 @@ public final class ForgeGame implements Listener {
         }
         Player player = event.getPlayer();
         ItemStack hand = player.getInventory().getItemInMainHand();
-        if (!"forged".equals(kindOf(hand))) {
+        if (!QuenchItem.KIND_FORGED.equals(kindOf(hand))) {
             return;
         }
         event.setCancelled(true);
 
+        QuenchItemType type = typeOf(hand);
+        String noun = type.noun();
+
         if (ForgeItem.integer(hand, kQuenched, 0) > 0) {
-            player.sendMessage("§c这把剑已经水淬过了（每把只能淬一次）。");
+            player.sendMessage("§c这" + type.classifier() + noun + "已经水淬过了（每"
+                    + type.classifier() + "只能淬一次）。");
             return;
         }
         int water = 0;
@@ -1222,7 +1312,7 @@ public final class ForgeGame implements Listener {
         Location at = quenchLocation(clicked, player);
         final ArmorStand stand = spawnQuenchSword(at, sword);
         clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_LAVA_EXTINGUISH, 1.0F, 1.0F);
-        player.sendMessage("§7剑插进冷水里……§8（水 -1，2 秒后取出）");
+        player.sendMessage("§7" + noun + "插进冷水里……§8（水 -1，2 秒后取出）");
 
         new org.bukkit.scheduler.BukkitRunnable() {
             @Override
@@ -1234,7 +1324,7 @@ public final class ForgeGame implements Listener {
                     return;
                 }
                 if (random.nextDouble() < 0.10D) {
-                    player.sendMessage("§4✖✖ 水淬失败，剑断了！");
+                    player.sendMessage("§4✖✖ 水淬失败，" + noun + "断了！");
                     clicked.getWorld().playSound(clicked.getLocation(),
                             Sound.ENTITY_ITEM_BREAK, 1.0F, 0.8F);
                     plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), sword, "水淬断了");
@@ -1244,15 +1334,15 @@ public final class ForgeGame implements Listener {
                 ForgeItem.setInt(sword, kQuenched, 1);
 
                 int lv = ForgeItem.integer(sword, kLevel, 0);
-                if (lv < 5 && random.nextDouble() < 0.10D) {
+                if (lv < type.maxLevel() && random.nextDouble() < 0.10D) {
                     ForgeItem.setInt(sword, kLevel, lv + 1);
                     ForgeItem.setInt(sword, kGood, 0);
                     ForgeItem.setDecimal(sword, kRate, plugin.baseRate(lv + 1));
-                    player.sendMessage("§6✦ 水淬激发了剑身，等级 +1 → §fLv." + (lv + 1));
+                    player.sendMessage("§6✦ 水淬激发了" + noun + "身，等级 +1 → §fLv." + (lv + 1));
                 }
                 java.util.List<String> owned = ForgeItem.traitIds(sword, kTraits);
-                if (owned.size() < plugin.traits().all().size() && random.nextDouble() < 0.10D) {
-                    ForgeTraits.Trait extra = plugin.traits().roll(random, owned);
+                if (owned.size() < plugin.traits().forType(type.id()).size() && random.nextDouble() < 0.10D) {
+                    QuenchTrait extra = plugin.traits().roll(random, owned, type.id());
                     if (extra != null) {
                         owned.add(extra.id);
                         ForgeItem.setTraitIds(sword, kTraits, owned);
@@ -1293,7 +1383,7 @@ public final class ForgeGame implements Listener {
         }
         Player player = event.getPlayer();
         ItemStack hand = player.getInventory().getItemInMainHand();
-        if (!"forged".equals(kindOf(hand))) {
+        if (!QuenchItem.KIND_FORGED.equals(kindOf(hand))) {
             return;
         }
         if (ForgeItem.integer(hand, kQuenched, 0) <= 0) {
@@ -1309,7 +1399,9 @@ public final class ForgeGame implements Listener {
 
         plugin.consumeOnce(plugin.roundOf(player.getUniqueId()), hand, "收藏");
 
-        player.sendMessage("§6§l[锻剑] §r§a这把剑是你的了。§7收藏罚款 §6" + fine
+        QuenchItemType type = typeOf(hand);
+        String noun = type.noun();
+        player.sendMessage("§6§l[锻剑] §r§a这" + type.classifier() + noun + "是你的了。§7收藏罚款 §6" + fine
                 + " §7旧币（余额 " + after + "）。");
         flash(player, "§a收藏成功 §8-" + fine);
     }
@@ -1410,7 +1502,7 @@ public final class ForgeGame implements Listener {
         ItemStack item = new ItemStack(Material.STONE_SWORD);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
-            meta.setDisplayName("§7预览用剑");
+            meta.setDisplayName("§7预览用" + primaryNoun());
             item.setItemMeta(meta);
         }
         return item;

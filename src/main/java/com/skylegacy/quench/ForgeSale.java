@@ -17,6 +17,9 @@
  */
 package com.skylegacy.quench;
 
+import com.skylegacy.quench.core.QuenchItem;
+import com.skylegacy.quench.core.QuenchItemType;
+import com.skylegacy.quench.core.QuenchTrait;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -69,19 +72,19 @@ public final class ForgeSale implements Listener {
 
         Player player = event.getPlayer();
 
-        if ("forged".equals(kind)) {
+        if (QuenchItem.KIND_FORGED.equals(kind)) {
             event.setCancelled(true);
             sell(player, stack, event);
             return;
         }
 
-        if ("sword".equals(kind) || "hotsword".equals(kind)) {
+        if (QuenchItem.KIND_BLANK.equals(kind) || QuenchItem.KIND_HOT.equals(kind)) {
             event.setCancelled(true);
             rejectRaw(player, stack, kind);
             return;
         }
 
-        if ("anvil".equals(kind) || "hammer".equals(kind)) {
+        if (QuenchItem.KIND_ANVIL.equals(kind) || QuenchItem.KIND_HAMMER.equals(kind)) {
             event.setCancelled(true);
             player.sendMessage("§c这是锻剑的家当，别扔。§7不想锻了用 §f/forge cancel §7退掉这一炉。");
         }
@@ -96,27 +99,34 @@ public final class ForgeSale implements Listener {
         double rate = ForgeItem.decimal(sword, keys.rate, plugin.baseRate(level));
         List<String> traitIds = ForgeItem.traitIds(sword, keys.traits);
 
+        // 【1.2.0】类型 / 每级需要次数来自工件本身（内置剑 = 剑 / 10 次，价格公式没变）
+        QuenchItemType type = plugin.core().typeOf(sword);
+        int need = type.progressPerLevel();
+
         // 【0.6.0】没水淬过不能卖
         if (ForgeItem.integer(sword, keys.quenched, 0) <= 0) {
-            player.sendMessage("§c[锻剑] 这把剑还没水淬，先拿去炼药锅淬一下再卖。");
+            player.sendMessage("§c[锻剑] 这" + type.classifier() + type.noun()
+                    + "还没水淬，先拿去炼药锅淬一下再卖。");
             return;
         }
-        int market = plugin.pricing().price(level, good, rate, traitIds);
+        int market = plugin.pricing().price(level, good, rate, traitIds, need);
 
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
         ForgeOrder order = round == null ? null : round.order;
 
         if (order != null && !order.fulfilled) {
-            sellToCustomer(player, sword, level, traitIds, market, order, event);
+            sellToCustomer(player, sword, level, traitIds, market, order, event, type);
             return;
         }
-        sellToMarket(player, sword, level, traitIds, market, event);
+        sellToMarket(player, sword, level, traitIds, market, event, type);
     }
 
     /** 有订单：按客人要求判。 */
     private void sellToCustomer(Player player, ItemStack sword, int level,
                                 List<String> traitIds, int market, ForgeOrder order,
-                                PlayerDropItemEvent event) {
+                                PlayerDropItemEvent event, QuenchItemType type) {
+
+        String noun = type.noun();
 
         // ---- 合格：客人收下，还加价
         if (order.matches(level, traitIds)) {
@@ -139,16 +149,16 @@ public final class ForgeSale implements Listener {
             int after = Math.max(0, plugin.balanceOf(player.getName()) - fine);
             plugin.setBalanceOf(player.getName(), after);
             player.sendMessage("§c§l[客商] §r§c刁难客人当场翻脸：" + whyNot(order, level, traitIds));
-            player.sendMessage("§c剑他不收（还在你手上），另外罚你 §6" + fine
+            player.sendMessage("§c" + noun + "他不收（还在你手上），另外罚你 §6" + fine
                     + " §c旧币（余额 " + after + "）。");
             return;
         }
 
-        // ---- 等级不够：不收，剑留着
+        // ---- 等级不够：不收，工件留着
         if (level < order.requiredLevel) {
-            player.sendMessage("§c[客商] 客人要 §fLv." + order.requiredLevel + "§c 以上的剑，"
-                    + "你这把只有 §fLv." + level + "§c，他不要。§8（剑还在你手上）");
-            player.sendMessage("§7可以 §f把剑右键营火回炉重开一次§7，继续敲高等级。");
+            player.sendMessage("§c[客商] 客人要 §fLv." + order.requiredLevel + "§c 以上的" + noun + "，"
+                    + "你这" + type.classifier() + "只有 §fLv." + level + "§c，他不要。§8（" + noun + "还在你手上）");
+            player.sendMessage("§7可以 §f把" + noun + "右键营火回炉重开一次§7，继续敲高等级。");
             return;
         }
 
@@ -168,15 +178,18 @@ public final class ForgeSale implements Listener {
         plugin.setBalanceOf(player.getName(), after);
         player.sendMessage("§c[客商] 客人嫌词条不对（" + whyNot(order, level, traitIds)
                 + "），扭头就走，还让你白赔 §6" + loss + " §c旧币（余额 " + after + "）。");
-        player.sendMessage("§8剑还在你手上，可以回炉重开一次再试试。");
+        player.sendMessage("§8" + noun + "还在你手上，可以回炉重开一次再试试。");
     }
 
     /** 没订单 / 订单已成交：按行商价卖。 */
     private void sellToMarket(Player player, ItemStack sword, int level,
-                              List<String> traitIds, int market, PlayerDropItemEvent event) {
+                              List<String> traitIds, int market, PlayerDropItemEvent event,
+                              QuenchItemType type) {
 
+        String noun = type.noun();
         if (market <= 0) {
-            player.sendMessage("§7[锻剑] 这把剑太糙了，行商连 §f0 §7旧币都不肯出。§8（没卖掉，剑还在你手上）");
+            player.sendMessage("§7[锻剑] 这" + type.classifier() + noun + "太糙了，行商连 §f0 §7旧币都不肯出。"
+                    + "§8（没卖掉，" + noun + "还在你手上）");
             return;
         }
         if (!payForSword(player, sword, market, event)) {
@@ -254,7 +267,7 @@ public final class ForgeSale implements Listener {
         if (!missing.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (String id : missing) {
-                ForgeTraits.Trait trait = plugin.traits().byId(id);
+                QuenchTrait trait = plugin.traits().byId(id);
                 String name = trait == null ? id : trait.display();
                 if (sb.length() > 0) {
                     sb.append("§c、");
@@ -270,10 +283,11 @@ public final class ForgeSale implements Listener {
 
     private void rejectRaw(Player player, ItemStack stack, String kind) {
 
-        boolean hot = "hotsword".equals(kind);
+        boolean hot = QuenchItem.KIND_HOT.equals(kind);
+        String noun = plugin.core().typeOf(stack).noun();
         player.sendMessage(hot
                 ? "§c[锻剑] 还是块烧红的铁，人家不收。§7先放到铁砧上敲出来再说。"
-                : "§c[锻剑] 这只是块剑胚，人家不收。§7先放营火烧红、再上铁砧锻打。");
+                : "§c[锻剑] 这只是块" + noun + "胚，人家不收。§7先放营火烧红、再上铁砧锻打。");
 
         double chance = plugin.getConfig().getDouble("unsold-fine-chance", 0.5D);
         if (chance <= 0.0D || random.nextDouble() >= chance) {

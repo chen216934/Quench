@@ -55,6 +55,12 @@ public final class ForgeKeys {
     /** 已经水淬过（1 = 淬过，才能卖/收藏） */
     public final NamespacedKey quenched;
 
+    // ---- 1.2.0 通用锻造核心（附属兼容）----
+    /** 工件类型 id（sword / axe / helmet …）；老物品没这个键，按材质兜底成 sword */
+    public final NamespacedKey type;
+    /** 用的是哪张蓝图（附属自定义"材料 → 成品"时写） */
+    public final NamespacedKey blueprint;
+
     public ForgeKeys(Plugin plugin) {
         kind = new NamespacedKey(plugin, "forge_kind");
         round = new NamespacedKey(plugin, "forge_round");
@@ -72,5 +78,8 @@ public final class ForgeKeys {
         settled = new NamespacedKey(plugin, "forge_settled");
         reforge = new NamespacedKey(plugin, "forge_reforge");
         quenched = new NamespacedKey(plugin, "forge_quenched");
+
+        type = new NamespacedKey(plugin, "forge_type");
+        blueprint = new NamespacedKey(plugin, "forge_blueprint");
     }
 }
