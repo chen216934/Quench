@@ -570,9 +570,38 @@ public final class ForgeGame implements Listener {
         }
     }
     /** 【0.6.0】这一炉固定下来的朝向（放铁砧时记录，不随玩家实时转动）。 */
-    private float roundYaw(Player player) {
+    /*
+     * ============================================================
+     *  ⚠️⚠️⚠️  死规定：下面这些朝向 / 偏移参数是服主一格一格试出来的  ⚠️⚠️⚠️
+     *  要是敢乱碰这些参数，我就把你这条大肥鱼的鱼子酱挤出来。
+     *  想改必须服主亲口说"改", 并且在游戏里用 tune 验证过再落代码。
+     * ============================================================
+     */    private float roundYaw(Player player) {
         QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
-        return round == null ? 0.0F : round.yaw;
+        if (round == null || round.anvil == null) {
+            return 0.0F;
+        }
+        // 【1.2.1】只认铁砧的长轴：砧只有两个朝向（前后），跟着砧走、不看玩家站位；
+        // 玩家站哪一侧只决定翻不翻 180°，不会出现"四面八方"。
+        try {
+            Block anvil = round.anvil.getBlock();
+            if (anvil.getBlockData() instanceof org.bukkit.block.data.Directional) {
+                org.bukkit.block.BlockFace face =
+                        ((org.bukkit.block.data.Directional) anvil.getBlockData()).getFacing();
+                boolean alongX = face == org.bukkit.block.BlockFace.NORTH
+                        || face == org.bukkit.block.BlockFace.SOUTH;
+                double axisYaw = alongX ? 270.0D : 0.0D;
+                double delta = alongX
+                        ? player.getLocation().getX() - (anvil.getX() + 0.5D)
+                        : player.getLocation().getZ() - (anvil.getZ() + 0.5D);
+                if (delta < 0.0D) {
+                    axisYaw += 180.0D;
+                }
+                return (float) (axisYaw + 180.0D);
+            }
+        } catch (Throwable ignored) {
+        }
+        return round.yaw;
     }
     /** 玩家这一炉的铁砧位置（没有就返回 null）。 */
     private org.bukkit.Location roundAnvilOf(Player player) {
@@ -834,6 +863,7 @@ public final class ForgeGame implements Listener {
                     flash(player, "§b✦ 入神护住了这" + cls + noun + " §8(碎裂被抵消)");
                 } else {
                     flash(player, "§4✖✖ " + noun + "碎了！");
+                    breakParticles(player, work, sword);
                     player.sendMessage("§4✖✖ §c" + noun + "碎了……这一" + cls + "没了。");
                     sound(player, work, Sound.BLOCK_ANVIL_BREAK, 1.0F, 0.8F);
                     sound(player, work, Sound.ENTITY_ITEM_BREAK, 1.0F, 0.9F);
@@ -971,6 +1001,19 @@ public final class ForgeGame implements Listener {
         player.sendMessage("§d§l[词条] §r" + trait.display() + " §7（收入 "
                 + (pct >= 0 ? "+" : "") + pct + "%）"
                 + (wanted != null ? " §8← 客人点名要的就是它" : ""));
+    }
+
+    /** 【1.2.1】碎裂粒子：和原版工具耐久耗尽碎掉一样。 */
+    private void breakParticles(Player player, Work work, ItemStack item) {
+        try {
+            org.bukkit.Location at = work != null && work.anvil != null
+                    ? work.anvil.clone().add(0.0D, 1.1D, 0.0D)
+                    : player.getLocation().add(0.0D, 1.0D, 0.0D);
+            ItemStack data = item == null ? new ItemStack(Material.IRON_SWORD) : item.clone();
+            data.setAmount(1);
+            at.getWorld().spawnParticle(org.bukkit.Particle.ITEM_CRACK, at, 24, 0.3D, 0.4D, 0.3D, 0.08D, data);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 统一刷新名字 / lore：等级、进度、成功率、各项概率、词条、行商估价。 */
