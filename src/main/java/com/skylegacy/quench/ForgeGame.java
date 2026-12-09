@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+
 package com.skylegacy.quench;
 
 import com.skylegacy.quench.core.QuenchBlueprint;
@@ -366,6 +367,7 @@ public final class ForgeGame implements Listener {
         final Player player = event.getPlayer();
         final ItemStack sword = hand.clone();
         sword.setAmount(1);
+        final int handSlot = player.getInventory().getHeldItemSlot();
 
         // 剑横躺在营火上（盔甲架方案：手臂/身体摆平）
         Location at = standLocation(clicked, CAMPFIRE_TOP, roundYaw(event.getPlayer()));
@@ -401,7 +403,7 @@ public final class ForgeGame implements Listener {
                     meta.getPersistentDataContainer().set(kKind, PersistentDataType.STRING, QuenchItem.KIND_HOT);
                     hot.setItemMeta(meta);
                 }
-                player.getInventory().addItem(hot);
+                giveBack(player, hot, handSlot);
                 player.sendMessage("§6§l[锻剑] §r§c" + noun + "烧红了！§7右键铁砧把它放上去。");
             }
         }.runTaskLater(plugin, 40L);
@@ -868,6 +870,20 @@ public final class ForgeGame implements Listener {
                     sound(player, work, Sound.BLOCK_ANVIL_BREAK, 1.0F, 0.8F);
                     sound(player, work, Sound.ENTITY_ITEM_BREAK, 1.0F, 0.9F);
                     breakWork(work, player);
+                    // 【2026-12-04】碎一把 = 按这个等级的价格赔钱（服主要求：罚款太少，赚钱太容易）
+                    try {
+                        java.util.List<String> brokenTraits = ForgeItem.traitIds(sword, kTraits);
+                        int worth = plugin.pricing() == null ? 0
+                                : plugin.pricing().price(level, good, rate, brokenTraits, need);
+                        if (worth > 0) {
+                            int afterFine = Math.max(0, plugin.balanceOf(player.getName()) - worth);
+                            plugin.setBalanceOf(player.getName(), afterFine);
+                            player.sendMessage("§4✖✖ §c" + noun + "碎了，按 §fLv." + level
+                                    + " §c的价钱赔 §6" + worth + " §c旧币（余额 " + afterFine + "）。");
+                            sound(player, work, Sound.ENTITY_VILLAGER_NO, 1.0F, 0.8F);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     // 【P5】刁难客人遇到碎剑：罚 1000
                     QuenchPlugin.Round round = plugin.roundOf(player.getUniqueId());
                     if (round != null && round.order != null
@@ -1111,7 +1127,7 @@ public final class ForgeGame implements Listener {
         works.remove(work);
 
         // 【0.6.0】取下改成免费、也不计入"处理掉一把"：只是拿去水淬 / 回炉
-        player.getInventory().addItem(work.sword);
+        giveBack(player, work.sword);
         player.sendMessage("§6§l[锻剑] §r§7你把" + nounOf(work.sword)
                 + "取了下来。§8下一步：§b右键水槽水淬§8，淬过才能卖/收藏。");
     }
@@ -1190,7 +1206,7 @@ public final class ForgeGame implements Listener {
             if (giveBack) {
                 Player p = Bukkit.getPlayer(playerId);
                 if (p != null && p.isOnline()) {
-                    p.getInventory().addItem(w.sword);
+                    giveBack(p, w.sword);
                 }
             }
             it.remove();
@@ -1302,6 +1318,46 @@ public final class ForgeGame implements Listener {
         }
     }
 
+    /**
+     * 【2026-12-09 修】把一件东西还给玩家，<b>只给一次</b>。
+     *
+     * <p>原来水淬结束是这么写的：</p>
+     * <pre>
+     *   player.getInventory().addItem(sword);      // 塞进"第一个空位"（通常是 0 号格）
+     *   player.getInventory().setItemInMainHand(sword);  // 又往当前手持格塞一把
+     * </pre>
+     * <p>只要玩家手持的不是 0 号格（几乎所有人都是），就会被<b>给两把</b> —— 实测 3/3 复现。
+     * 现在只走一条路：</p>
+     * <ul>
+     *   <li>原来的手持格还空着 → 放回手持格（手感不变）；</li>
+     *   <li>不然 → 正常进背包，<b>塞不下的掉在脚边</b>（以前 addItem 的剩余物是直接消失的）。</li>
+     * </ul>
+     */
+    private void giveBack(Player player, ItemStack item, int preferredSlot) {
+        if (player == null || item == null || item.getType() == Material.AIR) {
+            return;
+        }
+        org.bukkit.inventory.PlayerInventory inv = player.getInventory();
+        if (preferredSlot >= 0 && preferredSlot < 9) {
+            ItemStack there = inv.getItem(preferredSlot);
+            if (there == null || there.getType() == Material.AIR) {
+                inv.setItem(preferredSlot, item);
+                player.updateInventory();
+                return;
+            }
+        }
+        java.util.Map<Integer, ItemStack> left = inv.addItem(item);
+        for (ItemStack rest : left.values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), rest);
+        }
+        player.updateInventory();
+    }
+
+    /** 没指定格子时：直接进背包，塞不下掉地上。 */
+    private void giveBack(Player player, ItemStack item) {
+        giveBack(player, item, -1);
+    }
+
     /** 水淬：满水水槽 + 手持已敲好的剑右键。 */
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onQuench(PlayerInteractEvent event) {
@@ -1349,6 +1405,7 @@ public final class ForgeGame implements Listener {
 
         final ItemStack sword = hand.clone();
         sword.setAmount(1);
+        final int handSlot = player.getInventory().getHeldItemSlot();
         hand.setAmount(hand.getAmount() - 1);
         player.getInventory().setItemInMainHand(hand.getAmount() <= 0 ? null : hand);
 
@@ -1394,8 +1451,9 @@ public final class ForgeGame implements Listener {
                 }
 
                 render(sword);
-                player.getInventory().addItem(sword);
-                player.getInventory().setItemInMainHand(sword);
+                // 【2026-12-09 修】原来这里 addItem + setItemInMainHand 给两发 → 水淬刷剑。
+                // 现在只走 giveBack：手持格还空就放回原位，否则进背包（塞不下掉地上）。
+                giveBack(player, sword, handSlot);
                 clicked.getWorld().playSound(clicked.getLocation(), Sound.BLOCK_LAVA_EXTINGUISH, 0.6F, 1.6F);
                 // 【0.6.1】水淬成功：冒白/黑烟
                 try {

@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+
 package com.skylegacy.quench;
 
 import com.skylegacy.quench.core.QuenchBlueprint;
@@ -121,13 +122,18 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
     /**
      * 【P5】一把剑只算一次数：已经结算过（收藏/卖过）的剑再次碎裂或再收藏时不再扣把数。
      * 回炉重开的剑因此可以随便再敲、再卖，不会把"三把"的名额吃掉两次。
+     *
+     * <p>【1.2.1 修】原来只判断"有没有 settled 标记"，不判断"是哪一炉的"。
+     * 一把带着<b>上一炉</b>标记的剑（回炉 / 收藏过再卖）到这里会被直接 return，
+     * 这一炉的名额就永远减不到 0 → 铁砧和锤子不会收场（服主报的"最后一把卖完不收场"）。
+     * 现在只有"已经在本炉结算过"才跳过，旧炉的标记照常扣名额。</p>
      */
     public void consumeOnce(Round round, ItemStack sword, String why) {
         if (round == null || sword == null) {
             return;
         }
         String settled = tagOf(sword, keys.settled);
-        if (settled != null && !settled.isEmpty()) {
+        if (settled != null && !settled.isEmpty() && settled.equals(round.id)) {
             return;
         }
         String roundId = tagOf(sword, keys.round);
@@ -840,7 +846,7 @@ public final class QuenchPlugin extends JavaPlugin implements CommandExecutor {
         tag(anvil, QuenchItem.KIND_ANVIL, round, owner);
 
         // 锤子
-        ItemStack hammer = special(Material.IRON_SHOVEL, "§6§l玄铁锻魂锤",
+        ItemStack hammer = special(Material.IRON_AXE, "§6§l玄铁锻魂锤",
                 "§7对着铁砧上的剑敲击",
                 "§7一锤定成败",
                 "§8这一炉的成败，全在你手上");

@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+
 package com.skylegacy.quench;
 
 import com.skylegacy.quench.core.QuenchItem;
@@ -61,7 +62,7 @@ public final class ForgeSale implements Listener {
         this.keys = plugin.keys();
     }
 
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
     public void onDrop(PlayerDropItemEvent event) {
 
         ItemStack stack = event.getItemDrop() == null ? null : event.getItemDrop().getItemStack();
@@ -70,6 +71,16 @@ public final class ForgeSale implements Listener {
             return;   // 不是锻剑的东西，不管（普通剑想扔就扔）
         }
 
+        /*
+         * 【与 SkySkill 等"剑类保护"插件共存】
+         * 那些插件常常在 NORMAL/HIGH 上"见到剑就取消丢弃"，而锻剑的卖法就是按 Q 丢出去。
+         * 这里提前到 LOWEST 跑，抢在它们前面把这次丢弃处理掉。
+         *
+         * 【千万别在这里提前 consumeDropped()！】
+         * 取消丢弃时，原版是从这个 Item 实体里把东西塞回背包的 ——
+         * 提前把实体内容改成 AIR，再 setCancelled(true)，东西就直接没了（锤子/铁砧一丢就消失）。
+         * 只有真的"收走/卖掉"那条路，才由 payForSword → consumeDropped 去清。
+         */
         Player player = event.getPlayer();
 
         if (QuenchItem.KIND_FORGED.equals(kind)) {
@@ -88,6 +99,58 @@ public final class ForgeSale implements Listener {
             event.setCancelled(true);
             player.sendMessage("§c这是锻剑的家当，别扔。§7不想锻了用 §f/forge cancel §7退掉这一炉。");
         }
+    }
+
+    /**
+     * 【1.2.1】登录清孤儿：**没有进行中的炉，却还带着锤子/铁砧** → 一定是上次没收场留下的。
+     *
+     * <p>锤子是无限耐久的，留着就等于白送一件装备；铁砧同理。
+     * 这一炉真的还在（roundOf != null）就一分钟都不动。</p>
+     */
+    @EventHandler
+    public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
+
+        Player player = event.getPlayer();
+
+        if (plugin.roundOf(player.getUniqueId()) != null) {
+            return;
+        }
+
+        int removed = purgeTools(player);
+
+        if (removed > 0) {
+            player.sendMessage("§7[锻剑] 收走了 §f" + removed
+                    + " §7件上一炉遗留的锻剑工具（目前没有进行中的炉）。");
+        }
+    }
+
+    /** 把玩家身上所有锤子 / 铁砧收走（返回收了几件）。 */
+    private int purgeTools(Player player) {
+
+        int removed = 0;
+        ItemStack[] contents = player.getInventory().getContents();
+
+        for (int i = 0; i < contents.length; i++) {
+
+            ItemStack item = contents[i];
+
+            if (item == null || item.getType() == Material.AIR) {
+                continue;
+            }
+
+            String kind = ForgeItem.str(item, keys.kind);
+
+            if (QuenchItem.KIND_HAMMER.equals(kind) || QuenchItem.KIND_ANVIL.equals(kind)) {
+                player.getInventory().setItem(i, null);
+                removed++;
+            }
+        }
+
+        if (removed > 0) {
+            player.updateInventory();
+        }
+
+        return removed;
     }
 
     // ================================================================== 卖

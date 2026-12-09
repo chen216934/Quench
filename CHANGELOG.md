@@ -5,6 +5,25 @@ All notable changes to Quench. Early versions used `0.x.y`; from 1.0.0 on the pl
 
 > **Renamed to Quench.** This project used to be called *SkyForge*. That name collides with the registered trademark of the MMO *Skyforge*, so everything was renamed: plugin name, Java package (`com.skylegacy.quench`), PDC namespace (`quench:forge_kind`) and the data folder (`plugins/Quench/`). Items handed out before the rename no longer carry a valid tag.
 
+## 1.2.2
+
+**水淬刷剑修复（dupe）。** 水淬结算时同时 `addItem` 与 `setItemInMainHand`，
+只要玩家手持的不是 0 号格，就会拿到两把（实测 3/3 复现）。
+
+- 水淬结算统一走 `giveBack`：原手持格还空就放回原位，否则进背包、塞不下掉在脚边。
+- 烧剑烧红 / 铁砧取下 / 关工件 三处也改用 `giveBack`，背包满时不再静默吞掉物品。
+- 版本号 1.2.1 → 1.2.2。
+
+## 1.2.1
+
+**收场与兼容修复（服务器实测反馈）。**
+
+- **按 Q 卖剑失效**：丢弃处理从 `HIGH` 提前到 `LOWEST` —— 其它"见剑就取消丢弃"的插件
+  （如 SkySkill）会抢在前面；同时保留原版"取消丢弃时把物品塞回背包"的行为，不提前清空实体。
+- **登录清孤儿**：没有进行中的炉、却还带着锤子 / 铁砧 → 上线时收走（锤子无限耐久，留着等于白送）。
+- **最后一把卖完不收场**：`settled` 标记必须属于**当前这一炉**才算已结算，旧炉标记不再吞掉本炉名额。
+- 玄铁锻魂锤外观 `IRON_SHOVEL` → `IRON_AXE`。
+
 ## 1.2.0
 
 **Generic forging core (addon layer).** The gameplay, every number and every message are

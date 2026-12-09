@@ -61,7 +61,8 @@ zen-max-hammers: 8
 zen-charges: 4
 
 # 按 F 放弃一把敲不动的剑的罚款（旧币）
-abandon-fine: 200
+# 2026-12-04: 从 200 放宽到 500
+abandon-fine: 500
 
 # ============================================================
 # P4 · 词条与售卖（Q 键）
@@ -137,7 +138,8 @@ order-level-weights: [20, 40, 20, 10, 7, 3]
 order-demanding-chance: 0.1
 
 # 刁难客人遇到「碎剑 / 品质不合格」的罚款
-order-demanding-fine: 1000
+# 2026-12-04: 从 1000 放宽到 2000
+order-demanding-fine: 2000
 
 # 订单成交价 = 行商价 × (1 + 这个数)，0.2 = 加价 20%
 order-bonus: 0.2
